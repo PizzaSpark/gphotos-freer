@@ -11,35 +11,68 @@ app makes Google think you're on one. This tool uses that to:
 - **Upload new photos and videos from your PC** for free, without your phone.
 - **Check every month** whether the trick still works, and refuse to upload if it doesn't.
 
+**Last tested and working: December 25, 2026.** An old date doesn't mean it stopped working, only that
+nobody has written down a newer test. To see if it works today, run the tool's check: it uploads one tiny
+picture and asks Google whether it takes up space.
+
 > [!WARNING]
 > **Read this first.**
+> - This is an unofficial hobby project, not made or approved by Google. It comes with no guarantee: if something
+>   goes wrong with your photos or your account, that's **on you, not on the people who made it**.
 > - Pretending to be a Pixel goes against Google's terms of service. Google could close the trick
 >   at any time, and in the worst case could act on your account. Use it at your own risk.
 > - The tool uses Google Photos' **undocumented** website and mobile-app functions. If Google
 >   changes them, the tool breaks until it's updated.
 > - Re-uploaded items keep their dates and quality, but **lose album membership, favourites,
 >   comments, and the link to a shared album** (for photos you saved from someone else's album).
->   Face groups are recalculated by Google.
+>   Face groups are recalculated by Google. Edits, captions and places you added in Google Photos can be lost too,
+>   because the original file is what gets copied. Live Photos are left as they are.
 > - Old copies are only ever moved to **Trash** (restorable for 60 days). The tool never empties
 >   Trash; you do that yourself once you're happy.
 
+## Which one do you need?
+
+| You have | Get |
+|---|---|
+| A Windows PC | The PC tool: follow **The easy way** below. It moves old photos onto free storage and uploads new ones. |
+| An Android phone | The [Android app](android/README.md#install). It backs up new photos by itself and frees up space. Still an early test version. |
+
+They work on their own; you only need the one you want.
+
+## The easy way (Windows)
+
+1. On the GitHub page, click **Code -> Download ZIP**, then right-click the zip and pick **Extract All**.
+2. Open the extracted folder and double-click **`Start.bat`**. If Windows shows a blue warning, that's because
+   the file came from the internet: click **More info -> Run anyway** if you trust where you got it.
+3. It lists any free programs that are missing (Python, ExifTool, Chrome), asks before installing them,
+   then opens a menu where you just pick numbers. Start with **1**, Set up.
+
+Next time, double-click `Start.bat` again and it goes straight to the menu.
+
+Setup opens a Google sign-in page in the tool's own Chrome window. You type your email and password there
+yourself and click **I agree**. If Google asks whether the account is for you or a child, pick the first
+option (for yourself). No phone, emulator or patched app needed.
+
 ## What you need
+
+`Start.bat` takes care of the first two.
+
 
 - Windows PC with **Python 3.10+** and **Google Chrome** (or Edge)
 - **ExifTool**: `winget install OliverBetz.ExifTool` (or `scoop install exiftool`)
-- **One time only:** an Android device running a **ReVanced-patched Google Photos** + **ReVanced GmsCore**,
+- **Only if signing in with the browser fails:** an Android device running a **ReVanced-patched Google Photos** + **ReVanced GmsCore**,
   to get your sign-in token. Either:
   - your own Android phone with USB debugging on (setup downloads adb for you, ~10 MB), or
   - an emulator on your PC (setup downloads it for you, ~4 GB, no Android Studio needed).
 
-  `gphotos-freer setup` asks which one you want and only downloads what that choice needs.
+  If you pick the Android way, `gphotos-freer setup` asks which one you want and only downloads what that choice needs.
 
   You have to patch Google Photos yourself (this repo doesn't include it): use
   [ReVanced Manager](https://revanced.app) / its CLI with the Google Photos patches, or another
   ReVanced builder. Install [ReVanced GmsCore](https://github.com/ReVanced/GmsCore/releases)
   (the `-signed.apk`, not `-hw-signed`) alongside it.
 
-## Install
+## Install by hand
 
 ```bash
 git clone https://github.com/PizzaSpark/gphotos-freer
@@ -59,17 +92,20 @@ can also be typed as a command.
 gphotos-freer setup
 ```
 
-It asks whether you're using your phone or an emulator, downloads and installs what's needed,
+Pick **In a browser window**, type your email, then sign in on the Google page that opens and click **I agree**
+(if the page keeps loading after that, that's fine). To do only this step: `gphotos-freer auth --browser`.
+
+The Android way, if the browser way fails: setup asks whether you're using your phone or an emulator, downloads and installs what's needed,
 then waits while you open the patched Photos and sign in (you type your Google password yourself).
 It also asks for the path to your patched Photos `.apk` (press Enter if it's already installed).
 
 Already have a device ready? Open the patched Photos, sign in, and run `gphotos-freer auth` instead.
 
-It saves the token to `work/gp_auth.txt`. **That file is like a password for your Google account:
+It saves the token to `gp_auth.txt` in that account's folder in `work/accounts/`. **That file is like a password for your Google account:
 never share it or commit it** (it's already in `.gitignore`). If it doesn't find the token, it
 tells you how to re-trigger the sign-in.
 
-After this, the phone/emulator isn't needed anymore: uploads go straight from your PC.
+If you used a phone or emulator, it isn't needed anymore: uploads go straight from your PC.
 
 **2. Sign in to the tool's browser window.** (`setup` offers to do this and step 3 for you.)
 The first command that needs it opens a **separate Chrome window** with its own profile (not your
@@ -82,6 +118,23 @@ gphotos-freer check
 ```
 
 `STILL FREE` = good to go. `NOT FREE ANYMORE` = stop.
+
+## More than one Google account
+
+The menu lists your accounts when you have more than one; pick a number. **Switch or add an account** in the
+menu finds the ones signed in to the tool's Chrome window, or lets you sign in to another.
+
+With commands, add `--account`:
+
+```bash
+gphotos-freer scan --account second@gmail.com
+```
+
+Without it, the last account you used is used again (its email is printed first).
+
+Each account needs its own one-time setup (`gphotos-freer setup --account second@gmail.com`) before it can
+upload or free up space; scanning works without it. Each keeps its own token, scans and progress in
+`work/accounts/<email>/`. The tool stops if Chrome isn't signed in to the account you picked.
 
 ## Free up your storage
 
@@ -107,8 +160,8 @@ Each round: download → upload free → check every new copy arrived → show y
 you to type `DELETE <n>` → move the old copies to Trash → delete the round's files from your PC.
 Stop any time; run it again to carry on.
 
-When it's done, **empty Trash in Google Photos**, and check
-[one.google.com/storage](https://one.google.com/storage) a few hours later.
+When it's done, check [one.google.com/storage](https://one.google.com/storage). You can restore the old copies from
+Trash for 60 days. If your storage hasn't gone down after a few hours, empty the Trash in Google Photos.
 
 Options: `--all` (one round with everything), `--chunk-gb 5` (smaller rounds), `--rounds 1` (just one round),
 `--which shared|own|video` (only that kind), `--yes` (don't ask before trashing each round).
@@ -125,15 +178,16 @@ from file names like `IMG_20250107_154557.jpg` or `Screenshot_20200512-130051.jp
 ## Monthly check
 
 Run `gphotos-freer check` now and then. `run` and `upload` also run it first and refuse to
-continue if uploads would count toward your storage. Results are logged in `work/check-history.jsonl`.
+continue if uploads would count toward your storage. Results are logged in `check-history.jsonl` in the account's folder.
 
 ## Other commands
 
 | Command | What it does |
 |---|---|
-| `setup` | Guided one-time setup (phone or emulator, sign-in, check) |
-| `auth` | Just capture the sign-in token from an already signed-in device |
-| `scan` | List what takes up space (`work/space-scan.json`) |
+| `setup` | Guided one-time setup (sign-in, check) |
+| `auth` | Just get the sign-in token (`--browser`, or from an already signed-in device) |
+| `storage` | Show how full the account is: Drive, Gmail and Photos |
+| `scan` | List what takes up space (`space-scan.json`) |
 | `download --batch NAME` | Download originals of what takes up space |
 | `trash --batch NAME` | Verify new copies, then trash the old ones (with review) |
 | `audit TAKEOUT_FOLDER` | Older method: estimate from a Google Takeout export |

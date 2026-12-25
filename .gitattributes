@@ -1,0 +1,7 @@
+*.bat text eol=crlf
+android/gradlew text eol=lf
+*.jar binary
+
+# Left out of GitHub's "Download ZIP", so people who want the PC tool get only that. A git clone has everything.
+/android export-ignore
+/tests export-ignore

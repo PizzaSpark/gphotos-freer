@@ -77,7 +77,7 @@ def main(argv=None) -> int:
 
     a = sub.add_parser("audit", help="Find which items in a Takeout use storage")
     a.add_argument("takeout", help="Folder with Takeout .zip files (or one zip)")
-    a.add_argument("--out", default="work", help="Where to write reports (default: ./work)")
+    a.add_argument("--out", default=None, help="Where to write reports (default: the account's folder in ./work)")
     a.set_defaults(func=cmd_audit)
 
     pr = sub.add_parser("prepare", help="Copy selected items out of the zips and fix their metadata")
@@ -92,19 +92,14 @@ def main(argv=None) -> int:
     pu.add_argument("--batch", required=True)
     pu.add_argument("--serial", default=None, help="adb device (default: the only one)")
     pu.set_defaults(func=cmd_push)
-    d = sub.add_parser("delete", help="Move a batch's old copies to Trash (after you review them)")
-    d.add_argument("--work", default="work")
-    d.add_argument("--batch", required=True)
-    d.add_argument("--dry-run", action="store_true", help="Only report what would be deleted")
-    d.add_argument("--limit", type=int, default=None, help="Only process the first N items")
-    d.add_argument("--yes", action="store_true", help="Skip the typed confirmation")
-    d.set_defaults(func=lambda a: __import__("gphotos_freer.deleter", fromlist=["run"]).run(
-        a.work, a.batch, yes=a.yes, dry_run=a.dry_run, limit=a.limit))
-
     from . import web
     s = sub.add_parser("scan", help="Ask Google which items take up storage (no Takeout needed)")
     s.add_argument("--work", default="work")
     s.set_defaults(func=lambda a: (web.scan(a.work), 0)[1])
+
+    st = sub.add_parser("storage", help="Show how full the Google account is (Drive, Gmail, Photos)")
+    st.add_argument("--work", default="work")
+    st.set_defaults(func=lambda a: __import__("gphotos_freer.storage", fromlist=["storage"]).storage(a.work))
 
     dl = sub.add_parser("download", help="Download the originals of items that take up space")
     dl.add_argument("--work", default="work")
@@ -145,18 +140,50 @@ def main(argv=None) -> int:
     au.add_argument("--work", default="work")
     au.add_argument("--serial", default=None)
     au.add_argument("--minutes", type=float, default=15)
-    au.set_defaults(func=lambda a: __import__("gphotos_freer.auth", fromlist=["capture"]).capture(a.work, a.serial, a.minutes))
+    au.add_argument("--browser", action="store_true", help="Sign in in the tool's Chrome window instead of on a device")
+
+    def _auth(a):
+        from . import auth
+        return auth.browser_sign_in(a.work, a.minutes) if a.browser else auth.capture(a.work, a.serial, a.minutes)
+    au.set_defaults(func=_auth)
 
     ck = sub.add_parser("check", help="Test whether uploads are still free (uploads one tiny test image)")
     ck.add_argument("--work", default="work")
     ck.add_argument("--keep", action="store_true", help="Don't move the test image to Trash afterwards")
     ck.set_defaults(func=lambda a: __import__("gphotos_freer.check", fromlist=["check"]).check(a.work, a.keep))
 
+    for name, cmd in sub.choices.items():
+        cmd.add_argument("--account", metavar="EMAIL", help="Google account to use (default: the last one used)")
+
     args = p.parse_args(argv)
     if not args.cmd:  # plain `gphotos-freer`: pick from a menu
         from .menu import main_menu
         return main_menu()
+    _pick_account(args)
     return args.func(args)
+
+
+def _pick_account(args) -> None:
+    """Point args.work (args.out for `audit`) at the chosen account's folder."""
+    from . import accounts
+    if args.cmd == "audit" and args.out:
+        return
+    base = getattr(args, "work", "work")
+    work = accounts.resolve(base, args.account)
+    if not work and args.cmd in ("scan", "storage"):  # needs no token, so it can find the account by itself
+        found = accounts.detect(base)
+        if len(found) != 1:
+            raise SystemExit("Which account? Add --account with one of: " + ", ".join(found) if found
+                             else "No Google Photos account found in the tool's Chrome window.")
+        work = accounts.folder_for(base, found[0])
+    if not work and args.cmd not in ("setup", "auth", "audit", "prepare", "push"):
+        raise SystemExit("No Google account set up yet. Run: gphotos-freer setup")
+    if work and args.account:
+        accounts.remember(base, accounts.email_of(work))
+    if args.cmd == "audit":
+        args.out = work or base
+    else:
+        args.work = work or base
 
 
 if __name__ == "__main__":

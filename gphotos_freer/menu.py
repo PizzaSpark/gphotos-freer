@@ -41,14 +41,28 @@ def pause():
 # --- Setup -----------------------------------------------------------------------------------
 
 def setup(work: str = "work") -> int:
-    from . import auth
+    from . import accounts, auth
     print("\n=== One-time setup ===")
-    print("Free uploads need a sign-in token from the patched Google Photos app on Android.")
-    print("You sign in once on Android; after that everything runs from this PC.")
+    if accounts.email_of(work):
+        print(f"Account: {accounts.email_of(work)}")
+    print("Free uploads need a sign-in token for your Google account. You sign in once to get it.")
     if auth.load(work):
         print(f"\nYou already have a sign-in token ({os.path.abspath(auth.auth_path(work))}).")
         if not yes("Get a new one anyway?", default=False):
             return _setup_browser(work)
+
+    how = choose("How do you want to sign in?", [
+        "In a browser window on this PC  (easiest, nothing extra to install)",
+        "On an Android phone or emulator with a patched Google Photos  (if the browser way fails)",
+        "Back",
+    ])
+    if how == 3:
+        return 0
+    if how == 1:
+        if auth.browser_sign_in(work) != 0:
+            print("That didn't work. Try again, or run setup again and pick the Android way.")
+            return 1
+        return _setup_browser(work if accounts.email_of(work) else accounts.resolve(work) or work)
 
     pick = choose("Which Android device will you sign in on?", [
         "My own Android phone, over a USB cable  (downloads adb, ~10 MB)",
@@ -78,15 +92,17 @@ def setup(work: str = "work") -> int:
             return 1
 
     where = "phone" if pick == 1 else "emulator" if pick == 2 else "device"
-    print(f"\nNow, on the {where}: open Photos and sign in to your Google account (type it yourself).")
+    print(f"\nNow, on the {where}: open Photos and sign in to {accounts.email_of(work) or 'your Google account'} (type it yourself).")
     input("Press Enter once you've signed in (or while you're signing in)...")
     if auth.capture(work) != 0:
         return 1
+    if not accounts.email_of(work):  # first account: we know which one it is now
+        work = accounts.resolve(work) or work
     return _setup_browser(work)
 
 
 def _setup_browser(work: str) -> int:
-    if not yes("\nLast step: sign in to the tool's own Chrome window and check uploads are free?"):
+    if not yes("\nLast step: check uploads are free (uploads one tiny test image, then trashes it)?"):
         return 0
     from .check import check
     return check(work)
@@ -125,31 +141,73 @@ def run_menu(work: str = "work") -> int:
     return run(work, chunk, "all", yes=not confirm)
 
 
+# --- Accounts --------------------------------------------------------------------------------
+
+def pick_account(base: str) -> str:
+    """List the accounts, return the chosen one's work folder (the base folder if there are none)."""
+    from . import accounts, auth
+    while True:
+        emails = accounts.known(base)
+        if not emails:
+            print("\nNo Google accounts yet.")
+        width = max((len(e) for e in emails), default=0)
+        rows = [f"{e:<{width}}  " + ("ready" if auth.load(accounts.folder_for(base, e))
+                                     else "can scan; needs setup before freeing space or uploading") for e in emails]
+        current = accounts.last(base)
+        pick = choose("Which Google account?", rows + ["Find or add an account (opens the tool's Chrome window)"]
+                      + ([] if emails else ["Back"]),
+                      default=emails.index(current) + 1 if current else 1)
+        if pick <= len(emails):
+            accounts.remember(base, emails[pick - 1])
+            return accounts.folder_for(base, emails[pick - 1])
+        if pick == len(emails) + 2:
+            return base
+        found = accounts.detect(base)
+        print("Signed in there: " + (", ".join(found) or "none"))
+        if len(accounts.known(base)) == len(emails) and yes("No new ones. Sign in to another account now?"):
+            accounts.detect(base, add=True)
+
+
 # --- Main menu -------------------------------------------------------------------------------
 
-def main_menu(work: str = "work") -> int:
-    from . import auth
+def main_menu(base: str = "work") -> int:
+    from . import accounts, auth
     try:
+        accounts.migrate(base)
+        emails = accounts.known(base)
+        work = pick_account(base) if len(emails) > 1 else accounts.folder_for(base, emails[0]) if emails else base
         while True:
             print("\n" + "=" * 52)
             print("  gphotos-freer: move Google Photos onto free storage")
             print("=" * 52)
+            print("  Account: " + (accounts.email_of(work) or "none yet"))
             print("  Sign-in token: " + ("found" if auth.load(work) else "not set up yet (pick 1)"))
             pick = choose("What do you want to do?", [
                 "Set up (first time)",
-                "See what takes up space",
+                "See your storage and what takes up space",
                 "Free up space",
                 "Upload photos/videos from this PC",
                 "Check uploads are still free",
+                "Switch or add an account",
                 "Exit",
             ], default=2 if auth.load(work) else 1)
-            if pick == 6:
+            if pick == 7:
                 return 0
+            if pick == 6:
+                work = pick_account(base)
+                continue
+            if pick in (2, 3, 4, 5) and not accounts.email_of(work):
+                work = pick_account(base)
+                if not accounts.email_of(work):
+                    continue
             if pick == 1:
                 setup(work)
+                if not accounts.email_of(work) and accounts.last(base):
+                    work = accounts.folder_for(base, accounts.last(base))
             elif pick == 2:
-                from . import web
+                from . import storage, web
                 web.scan(work)
+                storage.storage(work)
             elif pick == 3:
                 run_menu(work)
             elif pick == 4:

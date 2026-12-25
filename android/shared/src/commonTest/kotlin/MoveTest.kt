@@ -1,0 +1,64 @@
+package com.seanti.gphotosfreer
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+
+class MoveTest {
+    private fun hex(text: String) = text.replace(" ", "").hexToByteArray()
+    private fun marker(file: ByteArray) = markerFor(file.size.toLong()) { at, n ->
+        file.copyOfRange(minOf(at.toInt(), file.size), minOf(at.toInt() + n, file.size))
+    }
+    private fun box(type: String, body: Int) = hex((body + 8).toString(16).padStart(8, '0')) + type.encodeToByteArray() + ByteArray(body)
+
+    @Test
+    fun jpegNoteGoesRightAfterCameraDetails() {
+        val exif = hex("FFE1 000A") + "Exif".encodeToByteArray() + ByteArray(4)
+        val file = hex("FFD8") + exif + hex("FFE2 0006 4D504600 FFDB 0004 0000 FFD9 00000000")
+        val m = assertNotNull(marker(file))
+        assertEquals(2L + exif.size, m.position)
+        assertEquals("fffe000e", m.bytes.copyOf(4).toHexString())
+        assertEquals(16, m.bytes.size)
+    }
+
+    @Test
+    fun videoGetsAnIgnoredBoxAtTheEnd() {
+        val file = box("ftyp", 12) + box("mdat", 40) + box("moov", 20)
+        val m = assertNotNull(marker(file))
+        assertEquals(file.size.toLong(), m.position)
+        assertEquals(m.bytes.size, m.bytes[3].toInt())
+    }
+
+    @Test
+    fun filesThatCouldBreakAreLeftAlone() {
+        assertNull(marker(box("ftyp", 12) + box("mpvd", 40)))              // motion photo
+        assertNull(marker(box("ftyp", 12) + hex("00000000") + "mdat".encodeToByteArray() + ByteArray(9))) // runs to the end
+        assertNull(marker(box("ftyp", 12) + ByteArray(5)))                 // something after the last box
+        assertNull(marker("RIFF....WEBPVP8 ".encodeToByteArray()))
+    }
+
+    @Test
+    fun readsStorage() {
+        fun row(key: String, n: Long) = """["$key","",[null,null,"x"],[null,null,"storage/management/$key"],["label",$n],3]"""
+        val s = assertNotNull(parseStorage("[[${row("drive", 8940174648)},${row("gmail", 606747339)}]]", "Storage used\n8.89 GB of 400 GB\n"))
+        assertEquals(listOf(8940174648, 606747339, 0), listOf(s.drive, s.gmail, s.photos))
+        assertEquals("8.89 GB" to "400.00 GB", sizeText(s.used + 5_000_000) to sizeText(s.total))
+        assertNull(parseStorage(null, "Something went wrong"))
+    }
+
+    @Test
+    fun sameGmailAccount() = assertEquals(accountKey("Some.One@gmail.com"), accountKey("someone@googlemail.com"))
+
+    @Test
+    fun progressCountsBothPasses() {
+        val t = Tracker(listOf("a" to 100L, "b" to 300L), passes = 2)
+        t.snapshot(0)
+        t.rows[0].step = Step.Done; t.rows[0].earlier = 100; t.rows[0].bytes = 100
+        t.rows[1].step = Step.Downloading; t.rows[1].bytes = 200
+        val now = t.snapshot(4000)
+        assertEquals(listOf(400L, 800L, 100L, 4L), listOf(now.handled, now.total, now.speed, now.secondsLeft))
+        assertEquals(1, now.finished)
+        assertEquals("about 1 minute" to "about 5 minutes", timeText(60) to timeText(290))
+    }
+}

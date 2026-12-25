@@ -30,8 +30,10 @@ def _random_png(path: str, size: int = 96):
 def check(work: str = "work", keep: bool = False) -> int:
     token = auth.load(work)
     if not token:
-        print("No sign-in token yet. Run: python -m gphotos_freer auth")
+        print("No sign-in token for this account yet. Run setup for it first.")
         return 2
+    with web.session(work):  # stop before uploading anything if Chrome isn't signed in to this account
+        pass
     from gpmc import Client
     tmp = tempfile.mkdtemp()
     name = f"gphotos-freer-check-{time.strftime('%Y%m%d-%H%M%S')}-{random.randint(1000, 9999)}.png"
@@ -49,14 +51,14 @@ def check(work: str = "work", keep: bool = False) -> int:
     with web.session(work) as (ctx, page):
         info = {}
         for _ in range(10):  # the flag can take a few seconds to appear
-            info = page.evaluate("ks => gpf.spaceInfo(ks)", [mk]).get(mk) or {}
+            info = web.call(page, work, "ks => gpf.spaceInfo(ks)", [mk]).get(mk) or {}
             if info.get("takesUpSpace") is not None:
                 break
             time.sleep(3)
         if not keep:
-            dk = page.evaluate("mk => gpf.rpc('VrseUb',[mk,null,null,null,null]).then(i => i?.[0]?.[3])", mk)
+            dk = web.call(page, work, "mk => gpf.rpc('VrseUb',[mk,null,null,null,null]).then(i => i?.[0]?.[3])", mk)
             if dk:
-                page.evaluate("dks => gpf.trash(dks)", [dk])
+                web.call(page, work, "dks => gpf.trash(dks)", [dk])
 
     result = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "free": info.get("takesUpSpace") is False,
               "original": info.get("original"), "raw": info}

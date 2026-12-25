@@ -47,4 +47,5 @@ def watch(work: str, batch: str, since_hours: float = 12, every: int = 300, time
 
 
 if __name__ == "__main__":
-    sys.exit(watch("work", sys.argv[1]))
+    from . import accounts
+    sys.exit(watch(accounts.resolve("work") or "work", sys.argv[1]))

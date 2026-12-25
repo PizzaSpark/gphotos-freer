@@ -4,12 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gphotos-freer"
-version = "0.1.0"
+version = "1.0.0"
 description = "Move Google Photos items that use storage onto free storage, and upload new ones for free."
 requires-python = ">=3.10"
 dependencies = [
     "playwright>=1.40",
     "gpmc>=0.9",
+    "requests>=2.31",
 ]
 
 [project.scripts]

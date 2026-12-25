@@ -37,8 +37,9 @@
       const info = await rpc('EWgK9e', [[[keys], [Q]]]);
       for (const d of (info?.[0]?.[1] || [])) {
         const ext = d[1]?.at(-1);
-        out[d[0]] = { name: d[1]?.[3], size: d[1]?.[9], uploaded: d[1]?.[8],
-                      takesUpSpace: ext?.[0] === 1, spaceTaken: ext?.[1], original: ext?.[2] === 2 };
+        out[d[0]] = { name: d[1]?.[3], size: d[1]?.[9], uploaded: d[1]?.[8], taken: d[1]?.[6],
+                      // null: Google hasn't decided yet, which is not the same as free
+                      takesUpSpace: ext?.[0] == null ? null : ext[0] === 1, spaceTaken: ext?.[1], original: ext?.[2] === 2 };
       }
     }
     return out;
@@ -62,7 +63,8 @@
           const s = info[it[0]];
           if (s && s.takesUpSpace) {
             found.push({ mediaKey: it[0], dedupKey: it[3], taken: it[2], tzOffset: it[4],
-                         owned: (it[7] || []).filter(a => a.includes(27)).length === 0, ...s });
+                         owned: (it[7] || []).filter(a => a.includes(27)).length === 0,
+                         live: !!it.at(-1)?.['146008172'], ...s, taken: it[2] });
           }
         }
         window.__gpfProgress = { pages, items, found: found.length };

@@ -1,6 +1,6 @@
 """Find, download and trash Google Photos items through the photos.google.com web API.
 
-Runs in the tool's own Chrome window (work/browser-profile), which the user signs in to once.
+Runs in the tool's own Chrome window, as the account that `work` belongs to (see accounts.py).
 """
 from __future__ import annotations
 
@@ -10,13 +10,59 @@ import html
 import json
 import os
 import re
+import shutil
 import time
 
-from . import deleter
+from . import accounts, deleter
 from .prepare import ExifTool, MARKER, _unique_path
 
 JS = os.path.join(os.path.dirname(__file__), "webapi.js")
 VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".3gp", ".mkv", ".webm", ".avi")
+
+
+READY = "window.WIZ_global_data && window.WIZ_global_data.SNlM0e"
+
+
+def _reloaded(e: Exception) -> bool:
+    """Google Photos sometimes reloads its own page, which drops our helpers mid-call."""
+    return any(t in str(e) for t in ("gpf is not defined", "Execution context was destroyed", "Cannot find context"))
+
+
+def _helpers() -> str:
+    with open(JS, encoding="utf-8") as f:
+        return f.read()
+
+
+def _check_account(work: str, shown: str | None) -> None:
+    email = accounts.email_of(work)
+    if email and not accounts.same(shown, email):
+        raise SystemExit(f"Chrome isn't showing {email} any more, so this stopped. Run it again to carry on.")
+
+
+def call(page, work: str, js: str, arg=None):
+    """Run a gpf helper; if the page reloaded itself, load the helpers again and retry."""
+    for attempt in range(4):
+        try:
+            return page.evaluate(js, arg)
+        except Exception as e:
+            if attempt == 3 or not _reloaded(e):
+                raise
+            page.wait_for_function(READY)
+            _check_account(work, page.evaluate("window.WIZ_global_data.oPEP7c"))
+            page.evaluate(_helpers())
+
+
+async def _acall(page, work: str, js: str, arg=None):
+    """call(), for the async downloader."""
+    for attempt in range(4):
+        try:
+            return await page.evaluate(js, arg)
+        except Exception as e:
+            if attempt == 3 or not _reloaded(e):
+                raise
+            await page.wait_for_function(READY)
+            _check_account(work, await page.evaluate("window.WIZ_global_data.oPEP7c"))
+            await page.evaluate(_helpers())
 
 
 @contextlib.contextmanager
@@ -24,7 +70,7 @@ def session(work: str):
     """Yield (context, page) with the gpf helpers loaded in a signed-in photos.google.com page."""
     from playwright.sync_api import sync_playwright
     print("Using the tool's own Chrome window (separate profile, not your normal Chrome).")
-    deleter.start_chrome(os.path.join(work, "browser-profile"))
+    deleter.start_chrome(accounts.profile_dir(work))
     with sync_playwright() as p:
         browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{deleter.PORT}")
         ctx = browser.contexts[0]
@@ -32,9 +78,9 @@ def session(work: str):
         page.set_default_timeout(60000)
         try:
             deleter.wait_for_sign_in(ctx, page)
-            page.wait_for_function("window.WIZ_global_data && window.WIZ_global_data.SNlM0e")
-            with open(JS, encoding="utf-8") as f:
-                page.evaluate(f.read())
+            accounts.open_account(page, work)
+            page.wait_for_function(READY)
+            page.evaluate(_helpers())
             yield ctx, page
         finally:
             page.close()
@@ -52,7 +98,7 @@ def scan(work: str) -> list[dict]:
     with session(work) as (ctx, page):
         print("Scanning your library (read-only)...")
         page.evaluate("window.__gpfProgress = null")
-        res = page.evaluate("async () => await gpf.scan()")
+        res = call(page, work, "async () => await gpf.scan()")
     found = res["found"]
     path = os.path.join(work, "space-scan.json")
     os.makedirs(work, exist_ok=True)
@@ -79,7 +125,37 @@ def _taken_dt(x: dict) -> dt.datetime | None:
     return dt.datetime.fromtimestamp(int(x["taken"]) / 1000, tz)
 
 
-async def _download_async(work: str, todo: list[dict], workers: int, on_file):
+def _zip_groups(items: list[dict], max_items: int = 20, max_bytes: int = 500_000_000) -> list[list[dict]]:
+    """Split items into zips: not too big, and never two files with the same name in one."""
+    groups: list[list[dict]] = []
+    size, names = 0, set()
+    for x in items:
+        sz, name = int(x.get("size") or 0), (x.get("name") or "").lower()
+        if not groups or len(groups[-1]) >= max_items or size + sz > max_bytes or name in names:
+            groups.append([])
+            size, names = 0, set()
+        groups[-1].append(x)
+        size += sz
+        names.add(name)
+    return groups
+
+
+def _stream(url: str, cookies: list[dict], path: str):
+    """Download a big file straight to disk with Chrome's Google sign-in."""
+    import requests
+    with requests.Session() as s:
+        for c in cookies:
+            s.cookies.set(c["name"], c["value"], domain=c["domain"], path=c["path"])
+        with s.get(url, stream=True, timeout=120) as r:
+            r.raise_for_status()
+            if r.headers.get("content-type", "").startswith("text/"):
+                raise RuntimeError("got a web page instead of the file")
+            with open(path, "wb") as f:
+                for chunk in r.iter_content(1 << 20):
+                    f.write(chunk)
+
+
+async def _download_async(work: str, todo: list[dict], workers: int, on_file, index: int = 0):
     """Fetch originals concurrently with the signed-in Chrome context (keeps Google's cookies)."""
     import asyncio
     from playwright.async_api import async_playwright
@@ -88,10 +164,10 @@ async def _download_async(work: str, todo: list[dict], workers: int, on_file):
         ctx = browser.contexts[0]
         page = await ctx.new_page()
         try:
-            await page.goto("https://photos.google.com/", wait_until="domcontentloaded")
-            await page.wait_for_function("window.WIZ_global_data && window.WIZ_global_data.SNlM0e")
-            with open(JS, encoding="utf-8") as f:
-                await page.evaluate(f.read())
+            await page.goto(f"{accounts.HOME}u/{index}/", wait_until="domcontentloaded")
+            await page.wait_for_function(READY)
+            _check_account(work, await page.evaluate("window.WIZ_global_data.oPEP7c"))
+            await page.evaluate(_helpers())
             sem = asyncio.Semaphore(workers)
 
             async def one(x, url):
@@ -112,30 +188,41 @@ async def _download_async(work: str, todo: list[dict], workers: int, on_file):
             no_link = []
             for s in range(0, len(todo), 100):
                 chunk = todo[s:s + 100]
-                urls = await page.evaluate("mks => gpf.originalUrls(mks)", [x["mediaKey"] for x in chunk])
+                urls = await _acall(page, work, "mks => gpf.originalUrls(mks)", [x["mediaKey"] for x in chunk])
                 no_link += [x for x in chunk if not urls.get(x["mediaKey"])]
                 await asyncio.gather(*[one(x, urls[x["mediaKey"]]) for x in chunk if urls.get(x["mediaKey"])])
-            # Videos etc.: use the website's zip download, 20 items per zip.
-            import io, zipfile
-            for s in range(0, len(no_link), 20):
-                group = no_link[s:s + 20]
-                z = await page.evaluate("ks => gpf.zipUrl(ks)", [x["mediaKey"] for x in group])
-                body = None
-                if z:
-                    r = await ctx.request.get(z["url"], timeout=1800000)
-                    body = await r.body() if r.status == 200 else None
-                if not body:
+            # Videos etc.: use the website's zip download. Straight to disk: videos can be bigger than memory.
+            import zipfile
+            tmp = os.path.join(work, "staged", "download.tmp")
+            for group in _zip_groups(no_link):
+                try:
+                    z = await _acall(page, work, "ks => gpf.zipUrl(ks)", [x["mediaKey"] for x in group])
+                    if not z:
+                        raise RuntimeError("Google didn't make the zip")
+                    await asyncio.to_thread(_stream, accounts.as_user(z["url"], index), await ctx.cookies(), tmp)
+                    if not zipfile.is_zipfile(tmp):  # a single item can come back as the plain file
+                        if len(group) != 1:
+                            raise RuntimeError("not a zip")
+                        with open(tmp, "rb") as f:
+                            on_file(group[0], f, None)
+                        continue
+                    with zipfile.ZipFile(tmp) as zf:
+                        if len(zf.namelist()) > len(group):  # a Live Photo is a photo plus a video
+                            raise RuntimeError("an item has more than one file")
+                        by_name = {os.path.basename(n).lower(): n for n in zf.namelist()}
+                        for x in group:
+                            n = by_name.get((x.get("name") or "").lower())
+                            if n:
+                                with zf.open(n) as f:
+                                    on_file(x, f, None)
+                            else:
+                                on_file(x, None, "not in zip")
+                except Exception as e:
                     for x in group:
-                        on_file(x, None, "zip download failed")
-                    continue
-                if body[:2] != b"PK":  # a single item comes back as the plain file
-                    on_file(group[0], body, None)
-                    continue
-                zf = zipfile.ZipFile(io.BytesIO(body))
-                by_name = {os.path.basename(n).lower(): n for n in zf.namelist()}
-                for x in group:
-                    n = by_name.get((x.get("name") or "").lower())
-                    on_file(x, zf.read(n) if n else None, None if n else "not in zip")
+                        on_file(x, None, f"zip download failed: {e.__class__.__name__}: {str(e)[:80]}")
+                finally:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
         finally:
             await page.close()
 
@@ -146,6 +233,10 @@ def download(work: str, batch: str, which: str = "all", limit: int | None = None
     with open(os.path.join(work, "space-scan.json"), encoding="utf-8") as f:
         found = json.load(f)["found"]
     sel = [x for x in found if (which == "all" or _kind(x) == which) and x["mediaKey"] not in (exclude or set())]
+    live = sum(1 for x in sel if x.get("live"))
+    if live:
+        print(f"Leaving {live} Live Photos as they are: only half of each could be copied.")
+        sel = [x for x in sel if not x.get("live")]
     if limit:
         sel = sel[:limit]
     if max_bytes:  # take items (oldest first in scan order) until the chunk is full
@@ -177,6 +268,7 @@ def download(work: str, batch: str, which: str = "all", limit: int | None = None
     stats = {"ok": 0, "failed": 0}
 
     def on_file(x, body, err):
+        """body: bytes, or an open file to copy from."""
         if body is None:
             stats["failed"] += 1
             print(f"  failed: {x.get('name')} ({err})")
@@ -184,8 +276,20 @@ def download(work: str, batch: str, which: str = "all", limit: int | None = None
         name = x.get("name") or x["mediaKey"]
         path = _unique_path(out, name)
         with open(path, "wb") as f:
-            f.write(body)
-        _mark(et, path, _taken_dt(x))
+            f.write(body) if isinstance(body, bytes) else shutil.copyfileobj(body, f, 1 << 20)
+        got, want = os.path.getsize(path), int(x.get("size") or 0)
+        if want and got != want:  # never replace an original with something else
+            os.remove(path)
+            stats["failed"] += 1
+            print(f"  failed: {name} (got {got} bytes, expected {want})")
+            return
+        try:
+            _mark(et, path, _taken_dt(x))
+        except ValueError as e:
+            os.remove(path)
+            stats["failed"] += 1
+            print(f"  skipped: {name} ({e})")
+            return
         manifest.append({"file": os.path.basename(path), "name": name, "mediaKey": x["mediaKey"],
                          "dedupKey": x["dedupKey"], "url": f"https://photos.google.com/photo/{x['mediaKey']}",
                          "taken": _taken_dt(x).isoformat() if x.get("taken") else "",
@@ -195,10 +299,10 @@ def download(work: str, batch: str, which: str = "all", limit: int | None = None
             save()
             print(f"  {stats['ok']}/{len(todo)}")
 
-    print("Using the tool's own Chrome window (separate profile, not your normal Chrome).")
-    deleter.start_chrome(os.path.join(work, "browser-profile"))
     try:
-        asyncio.run(_download_async(work, todo, workers, on_file))
+        with session(work) as (ctx, page):
+            index = accounts.url_index(page.url)
+        asyncio.run(_download_async(work, todo, workers, on_file, index))
     finally:
         et.close()
         save()
@@ -223,6 +327,8 @@ def _mark(et: ExifTool, path: str, taken: dt.datetime | None):
                 args += [f"-DateTimeOriginal={taken.strftime('%Y:%m:%d %H:%M:%S')}",
                          f"-OffsetTimeOriginal={off[:3]}:{off[3:]}"]
     et.run(*args, path)
+    if et.run("-s3", "-XMP-xmp:CreatorTool", path).strip() != MARKER:
+        raise ValueError("this kind of file can't be marked, so it stays as it is")
     if taken:
         os.utime(path, (taken.timestamp(), taken.timestamp()))
 
@@ -243,23 +349,12 @@ def trash(work: str, batch: str, since_hours: float = 48, yes: bool = False) -> 
     with session(work) as (ctx, page):
         since = int((time.time() - since_hours * 3600) * 1000)
         print("Checking the new copies arrived...")
-        recent = page.evaluate("s => gpf.recentUploads(s)", since)
-        free_names: dict[str, int] = {}
-        for r in recent:
-            if r.get("name") and r.get("takesUpSpace") is False:
-                free_names[r["name"].lower()] = free_names.get(r["name"].lower(), 0) + 1
-        old = page.evaluate("ks => gpf.spaceInfo(ks)", [m["mediaKey"] for m in man])
-
-        ready, missing, already = [], [], []
-        for m in man:
-            o = old.get(m["mediaKey"])
-            if not o or not o.get("takesUpSpace"):
-                already.append(m)          # already trashed / no longer counts
-            elif free_names.get(m["file"].lower(), 0) > 0:
-                free_names[m["file"].lower()] -= 1
-                ready.append(m)
-            else:
-                missing.append(m)
+        recent = call(page, work, "s => gpf.recentUploads(s)", since)
+        uploaded = _upload_keys(work, batch)
+        new = {r["mediaKey"]: r for r in recent}
+        new.update(call(page, work, "ks => gpf.spaceInfo(ks)", list(uploaded.values())))
+        old = call(page, work, "ks => gpf.spaceInfo(ks)", [m["mediaKey"] for m in man])
+        ready, missing, already = _match(man, old, new, uploaded)
         print(f"  ready to trash: {len(ready)} (new free copy found)")
         trash.last = {"ready": len(ready), "missing": len(missing), "already": len(already)}
         print(f"  waiting: {len(missing)} (no new copy found yet - NOT touched)")
@@ -270,25 +365,68 @@ def trash(work: str, batch: str, since_hours: float = 48, yes: bool = False) -> 
             return 0 if not missing else 2
 
         review = os.path.join(work, f"review-{batch}.html")
-        _write_review(ready, review)
+        _write_review(ready, review, accounts.url_index(page.url))
         mb = sum(int(m.get("spaceTaken") or 0) for m in ready) / 1e6
         print(f"\nReview: {os.path.abspath(review)}")
         print(f"{len(ready)} old copies ({mb:.0f} MB) will be moved to Trash (not deleted forever).")
         if not yes and input(f"Type DELETE {len(ready)} to continue: ").strip() != f"DELETE {len(ready)}":
             print("Cancelled. Nothing was trashed.")
             return 1
-        n = page.evaluate("dks => gpf.trash(dks)", [m["dedupKey"] for m in ready])
-        after = page.evaluate("ks => gpf.spaceInfo(ks)", [m["mediaKey"] for m in ready])
+        n = 0
+        for i in range(0, len(ready), 100):  # small steps, each logged, so a cut-off run can simply be repeated
+            step = ready[i:i + 100]
+            n += call(page, work, "dks => gpf.trash(dks)", [m["dedupKey"] for m in step])
+            with open(os.path.join(work, f"trash-log-{batch}.json"), "a", encoding="utf-8") as f:
+                f.write(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "trashed": [m["mediaKey"] for m in step]}) + "\n")
+            print(f"  {n}/{len(ready)}", flush=True)
+        after = call(page, work, "ks => gpf.spaceInfo(ks)", [m["mediaKey"] for m in ready])
         left = sum(1 for m in ready if after.get(m["mediaKey"], {}).get("takesUpSpace"))
-        with open(os.path.join(work, f"trash-log-{batch}.json"), "a", encoding="utf-8") as f:
-            f.write(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "trashed": [m["mediaKey"] for m in ready]}) + "\n")
     print(f"Moved {n} to Trash. Still taking space afterwards: {left}.")
-    print("Empty Trash in Google Photos when you're happy, to free the space.")
+    print("You can restore them from Trash for 60 days. If your storage hasn't gone down, empty the Trash in Google Photos.")
     return 0
 
 
-def _write_review(items: list[dict], path: str):
-    rows = "".join(f"<tr><td>{i}</td><td><a href='{html.escape(m['url'])}' target=_blank>{html.escape(m['name'])}</a></td>"
+def _upload_keys(work: str, batch: str) -> dict[str, str]:
+    """{file name: key of the new copy}, as Google answered the upload. Empty for emulator uploads."""
+    path = os.path.join(work, "staged", f"{batch}-upload.json")
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return {os.path.basename(p): key for p, key in json.load(f).items()}
+
+
+def _match(man: list[dict], old: dict, new: dict, uploaded: dict[str, str]) -> tuple[list, list, list]:
+    """Split a batch into (ready, missing, already). Ready: its own new copy is there, free, original
+    quality, complete, and has the same date. Anything unclear counts as missing and isn't touched."""
+    ready, missing, already, used = [], [], [], set()
+
+    def good(m: dict, key: str) -> bool:
+        n = new.get(key) or {}
+        o = old[m["mediaKey"]]
+        return (key != m["mediaKey"] and key not in used and n.get("takesUpSpace") is False and n.get("original") is True
+                and n.get("size") == m["size"]
+                and abs((n.get("taken") or 0) - (o.get("taken") or 0)) < 120_000)
+
+    for m in man:
+        o = old.get(m["mediaKey"])
+        if not o or o.get("takesUpSpace") is False:
+            already.append(m)  # already trashed / no longer counts
+            continue
+        if uploaded:
+            keys = [uploaded[m["file"]]] if m["file"] in uploaded else []
+        else:
+            keys = [k for k, n in new.items() if (n.get("name") or "").lower() == m["file"].lower()]
+        key = next((k for k in keys if o.get("takesUpSpace") and good(m, k)), None)
+        if key:
+            used.add(key)
+            ready.append(m)
+        else:
+            missing.append(m)
+    return ready, missing, already
+
+
+def _write_review(items: list[dict], path: str, index: int = 0):
+    rows = "".join(f"<tr><td>{i}</td><td><a href='{html.escape(accounts.with_index(m['url'], index))}' target=_blank>{html.escape(m['name'])}</a></td>"
                    f"<td>{m.get('taken','')[:10]}</td><td>{m.get('kind','')}</td>"
                    f"<td class=n>{int(m.get('spaceTaken') or 0)/1e6:.2f}</td></tr>" for i, m in enumerate(items, 1))
     with open(path, "w", encoding="utf-8") as f:
