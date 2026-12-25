@@ -13,6 +13,9 @@ import android.provider.MediaStore
 import android.provider.MediaStore.MediaColumns
 import android.provider.OpenableColumns
 import android.text.format.DateUtils
+import android.util.Size
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import io.ktor.utils.io.jvm.javaio.toByteReadChannel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -20,6 +23,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.security.DigestInputStream
 import java.security.MessageDigest
 
@@ -52,16 +56,37 @@ class MediaLibrary(private val context: Context) : PhoneLibrary {
 
     override suspend fun folders(): List<BackupFolder> = withContext(Dispatchers.IO) {
         val found = mutableMapOf<String, BackupFolder>()
-        context.contentResolver.query(table, arrayOf(MediaColumns.BUCKET_ID, MediaColumns.BUCKET_DISPLAY_NAME, MediaColumns.DATA), MEDIA, null, null)?.use {
+        val columns = arrayOf(MediaColumns.BUCKET_ID, MediaColumns.BUCKET_DISPLAY_NAME, MediaColumns.DATA, MediaColumns.SIZE)
+        context.contentResolver.query(table, columns, MEDIA, null, null)?.use {
             while (it.moveToNext()) {
                 val id = it.getString(0) ?: continue
                 val folder = found[id] ?: BackupFolder(id, it.getString(1) ?: "Phone storage", 0, placeOf(it.getString(2).orEmpty()))
-                found[id] = folder.copy(count = folder.count + 1)
+                found[id] = folder.copy(count = folder.count + 1, bytes = folder.bytes + it.getLong(3))
             }
         }
         found.values.toList().tellApart()
             .sortedWith(compareByDescending<BackupFolder> { it.name == "Camera" }.thenByDescending { it.count })
     }
+
+    @Suppress("DEPRECATION") // the old way is only for Android 9 and older
+    override suspend fun cover(folder: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        val columns = arrayOf(MediaStore.Files.FileColumns.MEDIA_TYPE, MediaColumns._ID)
+        val uri = context.contentResolver.query(table, columns, "$MEDIA AND ${MediaColumns.BUCKET_ID} = ?", arrayOf(folder), "${MediaColumns.DATE_ADDED} DESC")
+            ?.use { if (it.moveToFirst()) address(it.getInt(0), it.getLong(1)) else null } ?: return@withContext null
+        try {
+            val resolver = context.contentResolver
+            when {
+                Build.VERSION.SDK_INT >= 29 -> resolver.loadThumbnail(uri, Size(512, 512), null)
+                "video" in uri.pathSegments -> MediaStore.Video.Thumbnails.getThumbnail(resolver, ContentUris.parseId(uri), MediaStore.Video.Thumbnails.MINI_KIND, null)
+                else -> MediaStore.Images.Thumbnails.getThumbnail(resolver, ContentUris.parseId(uri), MediaStore.Images.Thumbnails.MINI_KIND, null)
+            }?.asImageBitmap()
+        } catch (_: IOException) { // a damaged file has no picture
+            null
+        }
+    }
+
+    private fun address(type: Int, id: Long) = ContentUris.withAppendedId(
+        if (type == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
 
     override suspend fun newFiles(settings: BackupSettings): List<PickedFile> = withContext(Dispatchers.IO) {
         if (!canRead()) throw UploadException("Automatic backup can't see your photos. Open the app and turn it on again.")
@@ -98,9 +123,7 @@ class MediaLibrary(private val context: Context) : PhoneLibrary {
                 val name = it.getString(1) ?: continue
                 if (size <= 0) continue
                 val taken = if (it.isNull(4)) modified else it.getLong(4) / 1000
-                val base = if (it.getInt(5) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO) MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                    else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                val uri = ContentUris.withAppendedId(base, id).let { uri ->
+                val uri = address(it.getInt(5), id).let { uri ->
                     // Without this, Android strips the place a photo was taken.
                     if (Build.VERSION.SDK_INT >= 29 && has(ACCESS_MEDIA_LOCATION)) MediaStore.setRequireOriginal(uri) else uri
                 }

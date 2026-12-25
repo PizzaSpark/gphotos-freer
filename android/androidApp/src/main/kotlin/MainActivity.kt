@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
     private val app get() = application as PhotosApp
     private val model get() = app.model
     private var signingInAs by mutableStateOf<String?>(null)
-    private var adding by mutableStateOf(false)
+    private var screen by mutableStateOf(Screen.Home)
 
     private val picker = registerForActivityResult(PickMultipleVisualMedia()) { uris ->
         if (uris.isNotEmpty()) inBackground { model.upload(uris.map(app.library::picked)) }
@@ -135,6 +135,7 @@ class MainActivity : ComponentActivity() {
             move = { asked(notify) { inBackground { model.moveRound() } } },
             chooseFolders = ::chooseFolders,
             closeFolders = { model.closeFolders() },
+            cover = { app.library.cover(it) },
             saveBackup = { model.saveBackup(it) },
             openBattery = ::openBattery,
             backUp = { inBackground { model.backUp() } },
@@ -151,12 +152,13 @@ class MainActivity : ComponentActivity() {
                 if (email != null) {
                     SignInPage(email, onClose = { signingInAs = null }) { code ->
                         signingInAs = null
-                        adding = false
+                        screen = Screen.Home
                         model.finishSignIn(email, code)
                     }
                 } else {
-                    BackHandler(adding) { adding = false }
-                    App(state, actions, adding, onAdd = { adding = true })
+                    BackHandler(screen != Screen.Home) { screen = if (screen == Screen.Review) Screen.Space else Screen.Home }
+                    BackHandler(state.folders != null) { model.closeFolders() }
+                    App(state, actions, screen, onScreen = { screen = it })
                 }
             }
         }

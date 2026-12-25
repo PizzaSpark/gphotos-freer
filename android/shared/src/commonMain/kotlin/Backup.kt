@@ -1,7 +1,11 @@
 package com.seanti.gphotosfreer
 
-/** A folder on the phone that has photos or videos in it. [place] is where it is, when another folder has the same name. */
-data class BackupFolder(val id: String, val name: String, val count: Int, val place: String? = null) {
+import androidx.compose.ui.graphics.ImageBitmap
+
+/**
+ * A folder on the phone that has photos or videos in it. [place] is where it is, when another folder has the same name.
+ */
+data class BackupFolder(val id: String, val name: String, val count: Int, val place: String? = null, val bytes: Long = 0) {
     val label get() = if (place == null) name else "$name ($place)"
 }
 
@@ -27,6 +31,9 @@ interface PhoneLibrary {
     /** At most one per account. */
     var backups: List<BackupSettings>
     suspend fun folders(): List<BackupFolder>
+
+    /** The newest picture in a folder. */
+    suspend fun cover(folder: String): ImageBitmap?
 
     /** Files in the chosen folders that weren't backed up to this account yet, oldest first. */
     suspend fun newFiles(settings: BackupSettings): List<PickedFile>

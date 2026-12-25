@@ -56,6 +56,7 @@ private class NoWorkspace : Workspace {
 private class FakeLibrary(override var backups: List<BackupSettings> = emptyList()) : PhoneLibrary {
     val looked = mutableListOf<Pair<String, Set<String>>>()
     override suspend fun folders() = emptyList<BackupFolder>()
+    override suspend fun cover(folder: String): ImageBitmap? = null
     override suspend fun newFiles(settings: BackupSettings) = emptyList<PickedFile>().also { looked += settings.email to settings.folders.keys }
     override fun markDone(email: String, id: String) {}
     override fun timeNow() = "now"

@@ -2,6 +2,7 @@ package com.seanti.gphotosfreer
 
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.unit.Density
@@ -23,18 +24,31 @@ class ScreensTest {
             rows[1].step = Step.Done; rows[0].step = Step.Uploading; rows[0].bytes = 310_000_000
             snapshot(0); rows[0].bytes = 341_000_000; snapshot(6000)
         }
+        val on = home.copy(backups = listOf(BackupSettings("someone@gmail.com", mapOf("1" to "Camera", "2" to "Facebook (DCIM)", "3" to "Instagram"), "Dec 25, 9:48 PM")))
+        val found = home.copy(found = List(40) { item.copy(mediaKey = "$it", name = "IMG_${1200 + it}.jpg") })
+        val copied = found.copy(moved = List(12) { Moved(found.found!![it], "n$it") })
+        val folders = listOf(BackupFolder("1", "Camera", 481, bytes = 9 * gb), BackupFolder("4", "Screenshots", 338, bytes = gb / 2), BackupFolder("2", "Facebook", 20, "DCIM", gb / 50),
+            BackupFolder("3", "Facebook", 7, "Pictures", gb / 90), BackupFolder("5", "Instagram", 75, bytes = gb / 4), BackupFolder("6", "Download", 38, bytes = gb / 9))
         val states = mapOf(
-            "signed-out" to HomeState(),
-            "problem" to HomeState(status = Status.Problem("Google didn't accept the sign-in (BadAuthentication).")),
-            "home" to home,
-            "update" to home.copy(update = Update("1.2.0", "")),
-            "folders" to home.copy(folders = listOf(BackupFolder("1", "Camera", 481), BackupFolder("2", "Facebook", 20, "DCIM"), BackupFolder("3", "Facebook", 7, "Pictures"))),
-            "working" to home.copy(status = Status.Working("Uploading 3 of 8", moving)),
-            "found" to home.copy(found = List(40) { item.copy(mediaKey = "$it") }, moved = listOf(Moved(item, "n")), check = FreeCheck.Free, batteryLimited = true,
-                status = Status.Done("1 item copied for free. Next, review the old copies below and move them to Trash.", "Copies ready")),
+            "signed-out" to (HomeState() to Screen.Home),
+            "problem" to (HomeState(status = Status.Problem("Google didn't accept the sign-in (BadAuthentication).")) to Screen.Home),
+            "add-account" to (home to Screen.AddAccount),
+            "home" to (home to Screen.Home),
+            "home-on" to (on to Screen.Home),
+            "notices" to (on.copy(update = Update("1.3.0", ""), batteryLimited = true) to Screen.Home),
+            "checking" to (on.copy(status = Status.Working("Checking that uploads are free...")) to Screen.Home),
+            "done" to (on.copy(status = Status.Done("8 items backed up in original quality, using none of your storage.", "You saved 1.2 GB")) to Screen.Home),
+            "working" to (home.copy(status = Status.Working("Uploading 3 of 8", moving)) to Screen.Home),
+            "folders" to (on.copy(folders = folders) to Screen.Home),
+            "space" to (home to Screen.Space),
+            "space-found" to (found to Screen.Space),
+            "space-copied" to (copied.copy(status = Status.Done("12 items copied for free. Next, review the old copies.", "Copies ready")) to Screen.Space),
+            "space-none" to (home.copy(storage = Storage(gb, 15 * gb, gb, 0, 0)) to Screen.Space),
+            "review" to (copied to Screen.Review),
         )
-        for (dark in listOf(false, true)) for ((name, state) in states) {
-            val scene = ImageComposeScene(824, 1784, Density(2f)) { AppTheme(dark = dark) { App(state, Actions(), detailsOpen = dark) } }
+        val picture = ImageIO.read(ByteArrayInputStream(testImage())).toComposeImageBitmap()
+        for (dark in listOf(false, true)) for ((name, shown) in states) {
+            val scene = ImageComposeScene(824, 1784, Density(2f)) { AppTheme(dark = dark) { App(shown.first, Actions(cover = { picture }), shown.second, detailsOpen = dark) } }
             try {
                 scene.render(0)
                 val image = scene.render(1_000_000_000)

@@ -374,7 +374,7 @@ class AppModel(
         }
         val done = tracker.rows.count { it.step == Step.Done }
         Status.Done("${count(done)} copied for free." +
-            (if (done > 0) " Next, review the old copies below and move them to Trash." else "") +
+            (if (done > 0) " Next, review them." else "") +
             if (done < round.size) " ${count(round.size - done)} skipped and left as they were." else "", if (done > 0) "Copies ready" else "Nothing copied")
     }
 

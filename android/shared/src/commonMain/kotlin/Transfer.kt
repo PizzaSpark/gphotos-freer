@@ -14,7 +14,9 @@ data class FileProgress(val name: String, val size: Long, val handled: Long, val
 data class Transfer(val files: List<FileProgress>, val handled: Long, val total: Long, val speed: Long, val seconds: Long) {
     val fraction get() = if (total > 0) (handled.toDouble() / total).coerceIn(0.0, 1.0).toFloat() else 0f
     val finished get() = files.count { it.step >= Step.Done }
-    val secondsLeft: Long? get() = if (speed > 0 && seconds >= 3) (total - handled).coerceAtLeast(0) / speed else null
+
+    /** Unknown until enough has moved: small files at the start are slow and make it look like hours. */
+    val secondsLeft: Long? get() = if (speed > 0 && seconds >= 3 && handled >= minOf(total / 30, 20_000_000)) (total - handled).coerceAtLeast(0) / speed else null
 }
 
 /** Counts bytes while files move. Moving an old item downloads and uploads it, so it has two [passes]. */
