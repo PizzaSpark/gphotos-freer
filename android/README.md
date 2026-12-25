@@ -38,7 +38,8 @@ Needs Android 8 or newer.
 4. In the Google Photos app, turn **Backup** off, or it can use your storage.
 5. Back in Photos Freer, tap **Choose folders** to turn on automatic backup.
 
-To update, download the newer `.apk` and open it. Your sign-ins stay.
+The app looks for a newer version on GitHub once a day and tells you when there is one (from version 1.1.0 on). Tap
+**Download update** and open the file. Your sign-ins stay.
 
 ## Build
 

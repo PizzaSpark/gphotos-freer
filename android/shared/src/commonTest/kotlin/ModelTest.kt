@@ -65,7 +65,7 @@ private class FakeLibrary(override var backups: List<BackupSettings> = emptyList
 class ModelTest {
     private fun TestScope.model(page: WebPage, library: PhoneLibrary = FakeLibrary()) = AppModel(
         this, HttpClient(MockEngine { respond("", HttpStatusCode.NotFound) }), FakeStore("a@gmail.com"), NoWorkspace(), library,
-        site = { PhotosSite(page, it, "") }, sha1 = { ByteArray(20) },
+        site = { PhotosSite(page, it, "") }, sha1 = { ByteArray(20) }, version = "1.1.0",
     )
     private fun old(n: Int) = CloudItem("old$n", "dedup$n", "IMG_$n.jpg", 10, 10, 0, true)
     private fun info(key: String, takes: String, original: Boolean = true) =
@@ -143,5 +143,18 @@ class ModelTest {
         assertEquals(listOf("a@gmail.com" to setOf("DCIM")), library.looked)
         model.saveBackup(emptyList())
         assertEquals(listOf("b@gmail.com"), library.backups.map { it.email })
+    }
+
+    @Test
+    fun tellsAboutNewerVersionsOnly() = runTest {
+        fun release(tag: String, file: String) = HttpClient(MockEngine {
+            respond("""{"tag_name":"$tag","assets":[{"browser_download_url":"$file"}]}""")
+        })
+        val app = "https://github.com/PizzaSpark/gphotos-freer/releases/download/v1.10.0/photos-freer-1.10.0.apk"
+        assertEquals(Update("1.10.0", app), findUpdate(release("v1.10.0", app), "1.9.2"))
+        assertNull(findUpdate(release("v1.10.0", app), "1.10.0"))
+        assertNull(findUpdate(release("v1.10.0", app), "2.0"))
+        assertNull(findUpdate(release("v1.10.0", "https://example.com/other.apk"), "1.9.2"))
+        assertNull(findUpdate(release("v1.10.0", app.replace(".apk", ".zip")), "1.9.2"))
     }
 }

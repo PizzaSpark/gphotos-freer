@@ -21,6 +21,8 @@ class BackupJob : JobService() {
         scope.launch {
             job.join()
             (model.state.status as? Status.Problem)?.let { WorkService.warn(this@BackupJob, it.text) }
+            model.lookForUpdate()?.join()
+            model.state.update?.let { WorkService.tellUpdate(this@BackupJob, it) }
             jobFinished(params, false)
         }
         return true

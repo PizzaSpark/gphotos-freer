@@ -19,6 +19,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.random.Random
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Instant
 
 /** What the app is doing, or how the last thing went. */
 sealed interface Status {
@@ -73,6 +75,7 @@ data class HomeState(
     val status: Status = Status.Idle,
     val backups: List<BackupSettings> = emptyList(), // of all accounts
     val batteryLimited: Boolean = false, // the phone may stop the app in the background
+    val update: Update? = null,
     val folders: List<BackupFolder>? = null, // while choosing what to back up
 ) {
     val busy get() = status is Status.Working
@@ -87,6 +90,7 @@ class AppModel(
     private val library: PhoneLibrary,
     private val site: (GoogleAccount) -> PhotosSite,
     private val sha1: (ByteArray) -> ByteArray,
+    private val version: String,
 ) {
     var state by mutableStateOf(HomeState())
         private set
@@ -110,7 +114,7 @@ class AppModel(
         web = account?.let(site)
         account?.let { store.last = it.email }
         skipped.clear()
-        state = HomeState(store.emails(), account?.email, pictures(), account?.let { store.storage(it.email) }, state.refreshing, status = state.status, backups = library.backups, batteryLimited = state.batteryLimited)
+        state = HomeState(store.emails(), account?.email, pictures(), account?.let { store.storage(it.email) }, state.refreshing, status = state.status, backups = library.backups, batteryLimited = state.batteryLimited, update = state.update)
     }
 
     private fun pictures() = store.emails().mapNotNull { email -> store.picture(email)?.let { email to it } }.toMap()
@@ -443,6 +447,23 @@ class AppModel(
         state = state.copy(moved = state.moved.filter { it.old.mediaKey !in gone }, found = state.found?.filter { it.mediaKey !in gone })
         Status.Done("${count(ready.size)} moved to Trash. You can restore them there for 60 days.",
             "${sizeText(ready.sumOf { it.old.spaceTaken })} freed up")
+    }
+
+    private var lookedForUpdate: Instant? = null
+
+    /** Looks for a newer version at most once a day. Without internet, it just tries again next time. */
+    fun lookForUpdate(): Job? {
+        if (lookedForUpdate?.let { Clock.System.now() - it < 1.days } == true) return null
+        return scope.launch {
+            try {
+                val update = findUpdate(http, version)
+                lookedForUpdate = Clock.System.now()
+                state = state.copy(update = update)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
     }
 
     fun batteryLimited(limited: Boolean) { state = state.copy(batteryLimited = limited) }

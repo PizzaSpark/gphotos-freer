@@ -94,6 +94,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         model.batteryLimited(batteryLimited()) // the user may just have changed it
+        model.lookForUpdate()
     }
 
     @SuppressLint("BatteryLife") // uploading while the app is closed is what this is for
@@ -102,6 +103,13 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.fromParts("package", packageName, null)))
         } catch (_: ActivityNotFoundException) {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        }
+    }
+
+    private fun openPage(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: ActivityNotFoundException) {
         }
     }
 
@@ -133,12 +141,8 @@ class MainActivity : ComponentActivity() {
             trash = { model.trashOld(it) },
             stop = { model.stop() },
             dismiss = { model.dismiss() },
-            openPhoto = { key ->
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://photos.google.com/photo/$key")))
-                } catch (_: ActivityNotFoundException) {
-                }
-            },
+            openPhoto = { key -> openPage("https://photos.google.com/photo/$key") },
+            getUpdate = { openPage(it.url) },
         )
         setContent {
             AppTheme(wallpaperColors()) {

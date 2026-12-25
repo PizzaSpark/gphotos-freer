@@ -59,6 +59,7 @@ internal fun ColumnScope.Home(state: HomeState, email: String, actions: Actions,
     AccountRow(state, email, actions, onAdd)
     StatusCard(state.status, actions)
     if ((state.status as? Status.Working)?.transfer != null) return // one thing at a time while files move
+    state.update?.let { UpdateCard(it, actions.getUpdate) }
     if (state.batteryLimited) BatteryCard(actions.openBattery)
     StorageCard(state, actions.refresh)
     BigButton("Upload photos and videos", !state.busy, actions.pick)
@@ -178,6 +179,14 @@ private fun FreeCard(state: HomeState, onCheck: () -> Unit) {
             FilledTonalButton(onCheck, ButtonDefaults.shapes(), enabled = !state.busy) { Text("Check") }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun UpdateCard(update: Update, onGet: (Update) -> Unit) = Panel(MaterialTheme.colorScheme.tertiaryContainer) {
+    Text("Update available", style = MaterialTheme.typography.titleLargeEmphasized)
+    Text("Version ${update.version} is out. Download it, then open the file to install. Your sign-ins stay.", style = MaterialTheme.typography.bodyMedium)
+    FilledTonalButton({ onGet(update) }, ButtonDefaults.shapes(), Modifier.fillMaxWidth()) { Text("Download update") }
 }
 
 /** Stays until the phone lets the app work in the background. */

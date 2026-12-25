@@ -20,6 +20,7 @@ class PhotosApp : Application() {
             MainScope(), http, SavedAccounts(this), PhoneWorkspace(this), library,
             site = { PhotosSite(page, it, helpers) },
             sha1 = { MessageDigest.getInstance("SHA-1").digest(it) },
+            version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty(),
         )
     }
 }

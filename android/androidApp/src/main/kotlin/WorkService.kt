@@ -91,11 +91,22 @@ class WorkService : Service() {
         }
 
         /** Automatic backup needs the user. */
-        fun warn(context: Context, text: String) {
+        fun warn(context: Context, text: String) =
+            tell(context, 2, channel(context, "problems", "Backup problems", NotificationManager.IMPORTANCE_DEFAULT), "Automatic backup stopped", text)
+
+        /** Once per version, for people who rarely open the app. */
+        fun tellUpdate(context: Context, update: Update) {
+            val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
+            if (prefs.getString("told", null) == update.version) return
+            prefs.edit().putString("told", update.version).apply()
+            tell(context, 3, channel(context, "updates", "App updates", NotificationManager.IMPORTANCE_DEFAULT),
+                "Update available", "Version ${update.version} of Photos Freer is out. Tap to get it.")
+        }
+
+        private fun tell(context: Context, id: Int, channel: String, title: String, text: String) {
             val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-            context.getSystemService(NotificationManager::class.java).notify(2,
-                Notification.Builder(context, channel(context, "problems", "Backup problems", NotificationManager.IMPORTANCE_DEFAULT))
-                    .setSmallIcon(R.drawable.ic_upload).setContentTitle("Automatic backup stopped").setContentText(text)
+            context.getSystemService(NotificationManager::class.java).notify(id,
+                Notification.Builder(context, channel).setSmallIcon(R.drawable.ic_upload).setContentTitle(title).setContentText(text)
                     .setStyle(Notification.BigTextStyle().bigText(text)).setContentIntent(open).setAutoCancel(true).build())
         }
     }

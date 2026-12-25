@@ -101,6 +101,7 @@ class Actions(
     val saveBackup: (List<BackupFolder>) -> Unit = {},
     val backUp: () -> Unit = {},
     val openBattery: () -> Unit = {},
+    val getUpdate: (Update) -> Unit = {},
     val stop: () -> Unit = {},
     val dismiss: () -> Unit = {},
     val openPhoto: (mediaKey: String) -> Unit = {},
@@ -127,6 +128,7 @@ fun App(state: HomeState, actions: Actions, adding: Boolean = false, detailsOpen
         ) {
             if (state.email == null || adding) {
                 Hero(state.status, Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp))
+                state.update?.let { UpdateCard(it, actions.getUpdate) }
                 SignedOut(state.busy, actions.chooseAccount, actions.signIn)
                 StatusCard(state.status, actions)
             } else {
