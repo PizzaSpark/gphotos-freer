@@ -74,6 +74,7 @@ private fun Folders(folders: List<BackupFolder>, email: String, before: Set<Stri
                             Checkbox(folder.id in chosen, null)
                             Column(Modifier.weight(1f)) {
                                 Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                folder.place?.let { Text("in $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                                 others.filter { folder.id in it.folders }.forEach {
                                     Text("Also goes to ${it.email}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }

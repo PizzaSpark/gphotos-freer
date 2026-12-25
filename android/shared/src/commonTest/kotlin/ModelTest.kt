@@ -124,6 +124,15 @@ class ModelTest {
     }
 
     @Test
+    fun sameNamedFoldersShowWhereTheyAre() {
+        assertEquals("DCIM", placeOf("/storage/emulated/0/DCIM/Facebook/a.jpg"))
+        assertEquals("Phone storage", placeOf("/storage/emulated/0/Pictures/a.jpg"))
+        assertEquals("SD card/DCIM", placeOf("/storage/1A2B-3C4D/DCIM/Camera/a.jpg"))
+        val folders = listOf(BackupFolder("1", "Facebook", 20, "DCIM"), BackupFolder("2", "Facebook", 7, "Pictures"), BackupFolder("3", "Camera", 1, "DCIM"))
+        assertEquals(listOf("Facebook (DCIM)", "Facebook (Pictures)", "Camera"), folders.tellApart().map { it.label })
+    }
+
+    @Test
     fun eachAccountKeepsItsOwnFolders() = runTest {
         val library = FakeLibrary(listOf(backup("b@gmail.com", "Camera")))
         val model = model(FakePage(emptyMap()), library)

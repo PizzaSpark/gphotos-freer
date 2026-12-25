@@ -27,6 +27,7 @@ class ScreensTest {
             "signed-out" to HomeState(),
             "problem" to HomeState(status = Status.Problem("Google didn't accept the sign-in (BadAuthentication).")),
             "home" to home,
+            "folders" to home.copy(folders = listOf(BackupFolder("1", "Camera", 481), BackupFolder("2", "Facebook", 20, "DCIM"), BackupFolder("3", "Facebook", 7, "Pictures"))),
             "working" to home.copy(status = Status.Working("Uploading 3 of 8", moving)),
             "found" to home.copy(found = List(40) { item.copy(mediaKey = "$it") }, moved = listOf(Moved(item, "n")), check = FreeCheck.Free, batteryLimited = true,
                 status = Status.Done("1 item copied for free. Next, review the old copies below and move them to Trash.", "Copies ready")),

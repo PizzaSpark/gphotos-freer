@@ -51,14 +51,15 @@ class MediaLibrary(private val context: Context) : PhoneLibrary {
         DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_ALL)
 
     override suspend fun folders(): List<BackupFolder> = withContext(Dispatchers.IO) {
-        val counts = mutableMapOf<String, Pair<String, Int>>()
-        context.contentResolver.query(table, arrayOf(MediaColumns.BUCKET_ID, MediaColumns.BUCKET_DISPLAY_NAME), MEDIA, null, null)?.use {
+        val found = mutableMapOf<String, BackupFolder>()
+        context.contentResolver.query(table, arrayOf(MediaColumns.BUCKET_ID, MediaColumns.BUCKET_DISPLAY_NAME, MediaColumns.DATA), MEDIA, null, null)?.use {
             while (it.moveToNext()) {
                 val id = it.getString(0) ?: continue
-                counts[id] = (it.getString(1) ?: "Phone storage") to (counts[id]?.second ?: 0) + 1
+                val folder = found[id] ?: BackupFolder(id, it.getString(1) ?: "Phone storage", 0, placeOf(it.getString(2).orEmpty()))
+                found[id] = folder.copy(count = folder.count + 1)
             }
         }
-        counts.map { (id, folder) -> BackupFolder(id, folder.first, folder.second) }
+        found.values.toList().tellApart()
             .sortedWith(compareByDescending<BackupFolder> { it.name == "Camera" }.thenByDescending { it.count })
     }
 

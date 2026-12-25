@@ -245,7 +245,7 @@ class AppModel(
         val email = state.email ?: return
         val before = library.backups.find { it.email == email }
         library.backups = library.backups.filter { it.email != email } +
-            listOfNotNull(BackupSettings(email, folders.associate { it.id to it.name }, before?.lastRun).takeIf { folders.isNotEmpty() })
+            listOfNotNull(BackupSettings(email, folders.associate { it.id to it.label }, before?.lastRun).takeIf { folders.isNotEmpty() })
         state = state.copy(backups = library.backups, folders = null)
     }
 
