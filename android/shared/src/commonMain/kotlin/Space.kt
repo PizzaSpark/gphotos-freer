@@ -1,5 +1,6 @@
 package com.seanti.gphotosfreer
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -7,28 +8,43 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 
 /** Old items that use storage, in three steps: find them, copy them for free, then trash the old ones. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -94,32 +110,58 @@ private fun StepRow(number: Int, title: String, text: String, done: Boolean, now
     }
 }
 
-/** The last look before the old copies go to Trash. */
+/** The last look before the old copies go to Trash. Shows the new copies as Google has them, not the old ones. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ReviewScreen(state: HomeState, actions: Actions, onScreen: (Screen) -> Unit) = Column(Modifier.widthIn(max = 560.dp).fillMaxSize()) {
     val moved = state.moved
-    val colors = MaterialTheme.colorScheme
-    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(20.dp, 8.dp, 20.dp, 20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        item {
-            Column(Modifier.padding(bottom = 16.dp), Arrangement.spacedBy(12.dp)) {
+    var opened by remember { mutableStateOf<Moved?>(null) }
+    LazyVerticalGrid(
+        GridCells.Adaptive(100.dp), Modifier.weight(1f), contentPadding = PaddingValues(20.dp, 8.dp, 20.dp, 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Column(Modifier.padding(bottom = 4.dp), Arrangement.spacedBy(12.dp)) {
                 BackButton { onScreen(Screen.Space) }
-                Heading("Check the new copies", "Tap any of them to open its free copy in Google Photos. If they look right, move the old ones to Trash.")
+                Heading("Check the new copies", "These are the free copies in Google Photos. Tap one to see it bigger. If they look right, move the old ones to Trash.")
             }
         }
         items(moved, key = { it.old.mediaKey }) { item ->
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.surfaceContainerHighest)
-                    .clickable(onClickLabel = "Open the free copy") { actions.openPhoto(item.newKey) }.padding(16.dp),
-                Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
-            ) {
-                Text(item.old.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(sizeText(item.old.spaceTaken), color = colors.onSurfaceVariant)
+            Column(Modifier.clip(RoundedCornerShape(20.dp)).clickable(onClickLabel = "See it bigger") { opened = item }, Arrangement.spacedBy(2.dp)) {
+                Cover(item.newKey, { actions.preview(it, false) }, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(20.dp)))
+                Text(item.old.name, Modifier.padding(start = 6.dp, top = 4.dp, end = 6.dp), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(sizeText(item.old.spaceTaken), Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
     BottomBar {
         Text("Frees up ${sizeText(moved.sumOf { it.old.spaceTaken })}. You can restore the old copies from Trash for 60 days.", style = MaterialTheme.typography.bodyMedium)
         BigButton("Move ${if (moved.size == 1) "1 old copy" else "${moved.size} old copies"} to Trash", moved.isNotEmpty() && !state.busy) { onScreen(Screen.Space); actions.trash(moved) }
+    }
+    opened?.let { Bigger(it, actions) { opened = null } }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun Bigger(item: Moved, actions: Actions, onClose: () -> Unit) = Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
+    var loading by remember { mutableStateOf(true) }
+    val picture by produceState<ImageBitmap?>(null, item) { value = actions.preview(item.newKey, true); loading = false }
+    Surface(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(20.dp), Arrangement.spacedBy(12.dp)) {
+            BackButton(onClose)
+            Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
+                val shown = picture
+                when {
+                    shown != null -> Image(shown, item.old.name, Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)), contentScale = ContentScale.Fit)
+                    loading -> LoadingIndicator()
+                    else -> Text("No picture yet. Google may still be preparing it.", textAlign = TextAlign.Center)
+                }
+            }
+            Text(item.old.name, style = MaterialTheme.typography.titleMediumEmphasized)
+            Text(
+                "${sizeText(item.old.size)}, original quality, uses none of your storage." + if (item.old.isVideo) " This is a still from the video." else "",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }

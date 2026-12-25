@@ -108,7 +108,7 @@ class Actions(
     val getUpdate: (Update) -> Unit = {},
     val stop: () -> Unit = {},
     val dismiss: () -> Unit = {},
-    val openPhoto: (mediaKey: String) -> Unit = {},
+    val preview: suspend (mediaKey: String, large: Boolean) -> ImageBitmap? = { _, _ -> null },
 )
 
 enum class Screen { Home, AddAccount, Space, Review }

@@ -1,7 +1,10 @@
 package com.seanti.gphotosfreer
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.webkit.CookieManager
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import io.ktor.utils.io.jvm.javaio.toByteReadChannel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -57,6 +60,12 @@ class PhoneWorkspace(context: Context) : Workspace {
             }
         } ?: throw UploadException("This kind of file can't be moved yet.")
         MarkedFile(original, marker, item)
+    }
+
+    override suspend fun picture(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        connect(url).run {
+            try { BitmapFactory.decodeStream(inputStream)?.asImageBitmap() } finally { disconnect() }
+        }
     }
 
     override fun clear() { folder.listFiles()?.forEach { it.delete() } }

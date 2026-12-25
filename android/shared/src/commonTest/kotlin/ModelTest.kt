@@ -48,6 +48,7 @@ private class FakeStore(override var last: String?) : AccountStore {
 }
 
 private class NoWorkspace : Workspace {
+    override suspend fun picture(url: String) = null
     override fun freeBytes() = 5_000_000_000
     override suspend fun fetch(url: String, item: CloudItem, onBytes: (Long) -> Unit): LocalMedia = error("not used")
     override fun clear() {}

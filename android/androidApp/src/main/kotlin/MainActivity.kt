@@ -142,7 +142,7 @@ class MainActivity : ComponentActivity() {
             trash = { model.trashOld(it) },
             stop = { model.stop() },
             dismiss = { model.dismiss() },
-            openPhoto = { key -> openPage("https://photos.google.com/photo/$key") },
+            preview = { key, large -> model.preview(key, large) },
             getUpdate = { openPage(it.url) },
         )
         setContent {

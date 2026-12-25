@@ -56,6 +56,8 @@ interface Workspace {
 
     /** Downloads an original and adds the [Marker]. Fails unless its size is exactly right. */
     suspend fun fetch(url: String, item: CloudItem, onBytes: (Long) -> Unit): LocalMedia
+
+    suspend fun picture(url: String): ImageBitmap?
     fun clear()
 }
 
@@ -97,6 +99,7 @@ class AppModel(
     private var account: GoogleAccount? = null
     private var web: PhotosSite? = null
     private val skipped = mutableSetOf<String>() // couldn't be moved; don't try them again in the next round
+    private val previews = mutableMapOf<String, ImageBitmap>()
 
     init { select(store.last ?: store.emails().firstOrNull()) }
 
@@ -114,6 +117,7 @@ class AppModel(
         web = account?.let(site)
         account?.let { store.last = it.email }
         skipped.clear()
+        previews.clear()
         state = HomeState(store.emails(), account?.email, pictures(), account?.let { store.storage(it.email) }, state.refreshing, status = state.status, backups = library.backups, batteryLimited = state.batteryLimited, update = state.update)
     }
 
@@ -185,6 +189,19 @@ class AppModel(
         val storage = web!!.storage()
         store.saveStorage(email, storage)
         if (state.email == email) state = state.copy(storage = storage)
+    }
+
+    /** A picture of an item in Google Photos, or null if there's none (yet). */
+    suspend fun preview(mediaKey: String, large: Boolean): ImageBitmap? {
+        if (!large) previews[mediaKey]?.let { return it }
+        return try {
+            val url = web?.pictureOf(mediaKey) ?: return null
+            workspace.picture(url + if (large) "=w1600-h1600" else "=w400-h400-c")?.also { if (!large) previews[mediaKey] = it }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /** Finds everything that takes up space. */

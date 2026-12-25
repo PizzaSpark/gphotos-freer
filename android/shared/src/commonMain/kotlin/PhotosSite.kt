@@ -87,6 +87,11 @@ class PhotosSite(private val page: WebPage, private val account: GoogleAccount, 
         item?.text("key")?.let { Details(it, item.long("taken")) }
     }
 
+    /** Where to get smaller pictures of an item: add "=w400-h400" for the size. Only works with the page's sign-in. */
+    suspend fun pictureOf(mediaKey: String): String? = lock.withLock {
+        (call("gpf.rpc('VrseUb', [${JsonPrimitive(mediaKey)}, null, null, null, null]).then(i => i?.[0]?.[1]?.[0])") as? JsonPrimitive)?.contentOrNull
+    }
+
     /** Where to download the original file. */
     suspend fun originalUrl(mediaKey: String): String = lock.withLock {
         val key = JsonPrimitive(mediaKey)

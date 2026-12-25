@@ -48,7 +48,7 @@ class ScreensTest {
         )
         val picture = ImageIO.read(ByteArrayInputStream(testImage())).toComposeImageBitmap()
         for (dark in listOf(false, true)) for ((name, shown) in states) {
-            val scene = ImageComposeScene(824, 1784, Density(2f)) { AppTheme(dark = dark) { App(shown.first, Actions(cover = { picture }), shown.second, detailsOpen = dark) } }
+            val scene = ImageComposeScene(824, 1784, Density(2f)) { AppTheme(dark = dark) { App(shown.first, Actions(cover = { picture }, preview = { _, _ -> picture }), shown.second, detailsOpen = dark) } }
             try {
                 scene.render(0)
                 val image = scene.render(1_000_000_000)
