@@ -1,0 +1,181 @@
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+import gphotos_freer
+from gphotos_freer import inbox, menu, pipeline, update
+
+
+class FakeExif:
+    def run(self, *_):
+        return "2020:01:01 00:00:00"
+
+    def close(self):
+        pass
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.work, self.src = os.path.join(t.name, "work"), os.path.join(t.name, "src")
+        os.makedirs(self.work)
+        self.out = io.StringIO()
+        out = contextlib.redirect_stdout(self.out)
+        out.__enter__()
+        self.addCleanup(out.__exit__, None, None, None)
+
+    def patch(self, target, value):
+        p = mock.patch(target, value)
+        self.addCleanup(p.stop)
+        return p.start()
+
+
+class UploadTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.sent, self.bad, self.most = [], set(), 0
+        self.patch("gphotos_freer.inbox.ExifTool", FakeExif)
+        self.patch("gphotos_freer.check.check", lambda work: 0)
+        self.patch("gphotos_freer.auth.load", lambda work: "token")
+        self.patch("gphotos_freer.uploader.upload_folder", self.fake_upload)
+        self.patch("gphotos_freer.inbox.BATCH_FILES", 2)
+        for i in range(5):
+            self.put(f"{i}.jpg")
+
+    def put(self, name, text="x"):
+        path = os.path.join(self.src, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def fake_upload(self, folder, work, serial=None):
+        files = os.listdir(folder)
+        self.most = max(self.most, len(files))
+        good = [f for f in files if f not in self.bad]
+        self.sent += good
+        with open(folder + "-upload.json", "w") as f:
+            json.dump({folder + "/" + n: "key" + n for n in good}, f)
+        return len(good) == len(files)
+
+    def staged(self):
+        return os.listdir(os.path.join(self.work, "staged"))
+
+    def progress(self):
+        return os.path.exists(os.path.join(self.work, inbox.PROGRESS))
+
+    def test_small_parts_then_cleans_up(self):
+        self.put("sub/1.jpg")  # same name in another folder
+        self.assertEqual(inbox.upload([self.src], self.work), 0)
+        self.assertEqual(len(set(self.sent)), 6)
+        self.assertEqual(self.most, 2)
+        self.assertEqual(self.staged(), [])
+        self.assertFalse(self.progress())
+        self.assertEqual(len(os.listdir(self.src)), 6)
+
+    def test_retries_only_what_failed(self):
+        self.bad = {"1.jpg"}
+        self.assertEqual(inbox.upload([self.src], self.work), 2)
+        self.assertEqual(self.staged(), [])
+        self.bad, self.sent = set(), []
+        self.assertEqual(inbox.upload([self.src], self.work), 0)
+        self.assertEqual(self.sent, ["1.jpg"])
+        self.assertFalse(self.progress())
+
+    def test_carries_on_after_being_stopped(self):
+        real, calls = self.fake_upload, []
+
+        def cut_off(*a):
+            calls.append(1)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return real(*a)
+        with mock.patch("gphotos_freer.uploader.upload_folder", cut_off), self.assertRaises(KeyboardInterrupt):
+            inbox.upload([self.src], self.work)
+        self.assertEqual(self.staged(), [])
+        self.sent = []
+        self.put("4.jpg", "edited since")
+        self.assertEqual(inbox.upload([self.src], self.work), 0)
+        self.assertEqual(sorted(self.sent), ["2.jpg", "3.jpg", "4.jpg"])
+
+    def test_stops_when_everything_fails(self):
+        self.bad = {f"{i}.jpg" for i in range(5)}
+        self.assertEqual(inbox.upload([self.src], self.work), 2)
+        self.assertIn("Two parts in a row", self.out.getvalue())
+
+    def test_full_disk_stops_before_copying(self):
+        with mock.patch("shutil.disk_usage", lambda p: mock.Mock(free=10)):
+            self.assertEqual(inbox.upload([self.src], self.work), 3)
+        self.assertEqual(self.sent, [])
+
+    def test_stops_if_the_trick_closes_midway(self):
+        answers = iter([0, 1])
+        with mock.patch("gphotos_freer.check.check", lambda w: next(answers)), \
+                mock.patch("gphotos_freer.inbox.RECHECK_SECONDS", -1):
+            self.assertEqual(inbox.upload([self.src], self.work), 1)
+        self.assertEqual(self.sent, [])
+
+
+class RunTest(Base):
+    def run_with(self, found):
+        with mock.patch("gphotos_freer.check.check", lambda w: 0), \
+                mock.patch("gphotos_freer.web.scan", lambda w: found), \
+                mock.patch("gphotos_freer.web.download", side_effect=AssertionError("nothing to download")):
+            return pipeline.run(self.work)
+
+    def test_only_live_photos_left_is_done(self):
+        self.assertEqual(self.run_with([{"name": "a.heic", "live": True, "spaceTaken": 5_000_000}]), 0)
+        self.assertIn("All done! Only 1 Live Photos", self.out.getvalue())
+
+    def test_nothing_left(self):
+        self.assertEqual(self.run_with([]), 0)
+
+
+class MenuTest(Base):
+    def menu(self, *answers, version=None, how="key", **patches):
+        self.patch("gphotos_freer.update.Checker", lambda: mock.Mock(result=lambda: version))
+        self.patch("gphotos_freer.update.how", lambda: how)
+        self.patch("gphotos_freer.accounts.known", lambda b: ["me@gmail.com"])
+        self.patch("gphotos_freer.auth.load", lambda w: "token")
+        with mock.patch("builtins.input", side_effect=list(answers)):
+            return menu.main_menu(self.work)
+
+    def test_problems_go_back_to_the_menu(self):
+        errors = [RuntimeError("Page.goto: net::ERR_INTERNET_DISCONNECTED"), SystemExit("Chrome or Edge not found."),
+                  RuntimeError("odd\nstack")]
+        self.patch("gphotos_freer.check.check", mock.Mock(side_effect=errors))
+        self.assertEqual(self.menu("5", "", "5", "", "5", "", "7"), 0)
+        for text in ("Check your internet", "Chrome or Edge not found.", "a problem: odd\n"):
+            self.assertIn(text, self.out.getvalue())
+        with open(os.path.join(self.work, "error-log.txt")) as f:
+            self.assertIn("Traceback", f.read())
+
+    def test_round_size(self):
+        with mock.patch("builtins.input", side_effect=["five", "-1", "nan", "2,5"]):
+            self.assertEqual(menu.ask_number("GB", 5), 2.5)
+
+    def test_update(self):
+        self.assertEqual(self.menu("8", version="9.0"), update.EXIT_CODE)
+
+    def test_update_in_a_clone(self):
+        self.assertEqual(self.menu("8", "7", version="9.0", how="git"), 0)
+        self.assertIn("git pull", self.out.getvalue())
+
+
+class VersionTest(unittest.TestCase):
+    def test_newer(self):
+        self.assertEqual(update.newer('x\n__version__ = "1.10.0"\n', "1.9.0"), "1.10.0")
+        for text in ('__version__ = "1.9.0"', '__version__ = "1.8"', "<html>", '__version__ = "evil"'):
+            self.assertIsNone(update.newer(text, "1.9.0"))
+
+    def test_versions_match(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "pyproject.toml"), encoding="utf-8") as f:
+            self.assertIn(f'version = "{gphotos_freer.__version__}"', f.read())
+
+
+if __name__ == "__main__":
+    unittest.main()

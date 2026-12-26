@@ -55,8 +55,15 @@ def run(work: str, chunk_gb: float | None = 10, which: str = "all", yes: bool = 
         print(f"\n=== Round {n}: " + (f"up to {chunk_gb:g} GB ===" if chunk_gb else "everything ==="))
         found = web.scan(work)
         left = [x for x in found if which == "all" or web._kind(x) == which]
+        live = [x for x in left if x.get("live")]  # download() leaves these alone, so they're never "left to do"
+        left = [x for x in left if not x.get("live")]
         if not left:
-            print("Nothing left that takes up space. All done!")
+            if live:
+                mb = sum(int(x.get("spaceTaken") or 0) for x in live) / 1e6
+                print(f"All done! Only {len(live)} Live Photos still take up space ({mb:.0f} MB). "
+                      "They stay as they are, because only half of each could be copied.")
+            else:
+                print("Nothing left that takes up space. All done!")
             return 0
         total = sum(int(x.get("size") or 0) for x in left) / 1e9
         need = (min(chunk_gb, total) if chunk_gb else total) * 1.2
@@ -69,7 +76,8 @@ def run(work: str, chunk_gb: float | None = 10, which: str = "all", yes: bool = 
         web.download(work, batch, which, max_bytes=int(chunk_gb * 1e9) if chunk_gb else None)
         manifest = json.load(open(os.path.join(work, "staged", batch, "manifest.json"), encoding="utf-8"))
         if not manifest:
-            print("Nothing could be downloaded this round; stopping.")
+            print(f"None of the {len(left)} items left could be copied (see the reasons above), so this stopped. "
+                  "Nothing was trashed. Run it again to retry.")
             return 2
 
         folder = os.path.join(work, "staged", batch)

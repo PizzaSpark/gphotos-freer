@@ -34,12 +34,31 @@ picture and asks Google whether it takes up space.
 
 | You have | Get |
 |---|---|
-| A Windows PC | The PC tool: follow **The easy way** below. It moves old photos onto free storage and uploads new ones. |
+| A Windows PC | The PC tool: follow [The easy way](#the-easy-way-windows) below. It moves old photos onto free storage and uploads new ones. |
 | An Android phone | The [Android app](android/README.md#install). It backs up new photos by itself and frees up space. Still an early test version. |
 
 They work on their own; you only need the one you want.
 
 ## The easy way (Windows)
+
+Open **PowerShell** from the Start menu, paste this and press Enter:
+
+```powershell
+irm https://raw.githubusercontent.com/PizzaSpark/gphotos-freer/main/install.ps1 | iex
+```
+
+It installs the tool, lists any free programs that are missing (Python, ExifTool, Chrome), asks before installing
+them, then opens a menu where you just pick numbers. Start with **1**, Set up.
+
+- **Next time:** open **gphotos-freer** from the Start menu.
+- **To update:** the menu tells you when there's a new version; pick **Update**. Running the same command again works
+  too. Your sign-ins and progress stay.
+- **Already have the zip version?** Run the command too. It looks for your old copy and offers to copy your sign-ins
+  and progress over. The old copy isn't changed.
+
+It lives in `%LOCALAPPDATA%\gphotos-freer`. To remove it, delete that folder and the Start menu shortcut.
+
+### Or with the zip
 
 1. On the GitHub page, click **Code -> Download ZIP**, then right-click the zip and pick **Extract All**.
 2. Open the extracted folder and double-click **`Start.bat`**. If Windows shows a blue warning, that's because
@@ -48,6 +67,11 @@ They work on their own; you only need the one you want.
    then opens a menu where you just pick numbers. Start with **1**, Set up.
 
 Next time, double-click `Start.bat` again and it goes straight to the menu.
+
+To update a zip copy, use the command above, or extract the new zip and copy what's inside over your old folder,
+replacing the files. Keep the `work` folder: your sign-ins and progress are in it.
+
+### Signing in
 
 Setup opens a Google sign-in page in the tool's own Chrome window. You type your email and password there
 yourself and click **I agree**. If Google asks whether the account is for you or a child, pick the first
@@ -172,7 +196,9 @@ Options: `--all` (one round with everything), `--chunk-gb 5` (smaller rounds), `
 gphotos-freer upload "D:\Photos\Trip 2026"
 ```
 
-Files or folders. Your files aren't changed (it works on copies). Missing dates are filled in
+Files or folders. Your files aren't changed (it works on copies). Big folders go up in parts of about 2 GB, so you need
+3-5 GB of free disk (more if a single video is bigger than 2 GB). If it stops, run it again to carry on.
+Missing dates are filled in
 from file names like `IMG_20250107_154557.jpg` or `Screenshot_20200512-130051.jpg`.
 
 ## Monthly check

@@ -89,5 +89,14 @@ if (-not (Test-Path $stamp) -or (Get-Content $stamp -TotalCount 1) -ne $want) {
     Set-Content $stamp $want
 }
 
+$env:GPHOTOS_FREER_LAUNCHER = "1"   # lets the menu offer updates
 & $py -m gphotos_freer
-exit $LASTEXITCODE
+if ($LASTEXITCODE -ne 77) { exit $LASTEXITCODE }
+
+# 77: the user picked Update. The installer updates this folder, then opens the new version.
+$env:GPHOTOS_FREER_DIR = $PSScriptRoot
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $installer = Invoke-RestMethod "https://raw.githubusercontent.com/PizzaSpark/gphotos-freer/main/install.ps1" -UseBasicParsing
+} catch { Stop-Here "Couldn't download the update. Check your internet and try again. Nothing was changed." }
+Invoke-Expression $installer

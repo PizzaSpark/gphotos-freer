@@ -1,4 +1,4 @@
-"""`upload`: send photos/videos from the PC to Google Photos for free, through the emulator.
+"""`upload`: send photos/videos from the PC to Google Photos for free.
 
 Your files are never changed: they're copied to a staging folder first. In the copy, a missing
 date is filled in from the file name (e.g. Screenshot_20200512-130051.jpg) so it lands on the
@@ -6,7 +6,11 @@ right day in Google Photos.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import errno
+import glob
+import json
 import os
 import re
 import shutil
@@ -15,6 +19,12 @@ import time
 from . import device
 from .prepare import ExifTool
 from .takeout import MEDIA_EXTS, VIDEO_EXTS
+
+BATCH_BYTES = 2_000_000_000
+BATCH_FILES = 500
+SPARE_BYTES = 1_000_000_000  # always left free on the disk
+RECHECK_SECONDS = 3600       # Google could close the trick in the middle of a long upload
+PROGRESS = "upload-progress.json"  # files already sent by an upload that isn't finished
 
 _PATTERNS = [
     # 20190915_075026, IMG_20250107_154557, VID_20241228_190846, Screenshot_20200512-130051, PXL_20230101_120000
@@ -52,63 +62,186 @@ def collect(paths: list[str]) -> list[str]:
     return [f for f in files if os.path.splitext(f)[1].lower() in MEDIA_EXTS]
 
 
+def _batches(files: list[str]) -> list[list[str]]:
+    """Split files into groups of up to BATCH_BYTES (a bigger file gets its own)."""
+    groups: list[list[str]] = []
+    size = 0
+    for f in files:
+        n = os.path.getsize(f)
+        if not groups or size + n > BATCH_BYTES or len(groups[-1]) >= BATCH_FILES:
+            groups.append([])
+            size = 0
+        groups[-1].append(f)
+        size += n
+    return groups
+
+
+def _key(path: str) -> str:
+    """Changes when the file changes, so an edited file is uploaded again."""
+    st = os.stat(path)
+    return f"{os.path.normcase(os.path.abspath(path))}|{st.st_size}|{st.st_mtime_ns}"
+
+
+def _load_progress(work: str) -> set[str]:
+    try:
+        with open(os.path.join(work, PROGRESS), encoding="utf-8") as f:
+            return set(json.load(f))
+    except (OSError, ValueError):
+        return set()
+
+
+def _save_progress(work: str, done: set[str]) -> None:
+    path = os.path.join(work, PROGRESS)
+    if not done:
+        if os.path.exists(path):
+            os.remove(path)
+        return
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(sorted(done), f)
+    os.replace(path + ".tmp", path)
+
+
+def _stage(et: ExifTool, src: str, out: str, names: set[str]) -> tuple[str, bool]:
+    """Copy one file to `out` and fill in a missing date. Returns (copy, whether a date was added)."""
+    base, ext = os.path.splitext(os.path.basename(src))
+    name, k = base + ext, 1
+    while name.lower() in names:
+        name = f"{base}_{k}{ext}"
+        k += 1
+    names.add(name.lower())
+    dst = os.path.join(out, name)
+    shutil.copy2(src, dst)
+    is_video = ext.lower() in VIDEO_EXTS
+    tag = "-QuickTime:CreateDate" if is_video else "-DateTimeOriginal"
+    has = et.run("-s3", tag, dst).strip()
+    when = date_from_name(os.path.basename(src)) if not has or has.startswith("0000") else None
+    if not when:
+        return dst, False
+    if is_video:  # QuickTime dates are stored in UTC
+        u = when.astimezone(dt.timezone.utc).strftime("%Y:%m:%d %H:%M:%S")
+        et.run("-overwrite_original", "-m", f"-QuickTime:CreateDate={u}", dst)
+    else:
+        et.run("-overwrite_original", "-m", f"-DateTimeOriginal={when.strftime('%Y:%m:%d %H:%M:%S')}", dst)
+    os.utime(dst, (when.timestamp(), when.timestamp()))
+    return dst, True
+
+
+def _mention_leftovers(work: str) -> None:
+    """Versions before 1.1.0 kept their copies when an upload failed."""
+    folders = glob.glob(os.path.join(glob.escape(work), "staged", "inbox-*", ""))
+    size = sum(os.path.getsize(os.path.join(d, f)) for d in folders for f in os.listdir(d))
+    if size:
+        print(f"Note: copies from earlier unfinished uploads still use {size/1e6:.0f} MB in "
+              f"{os.path.abspath(os.path.join(work, 'staged'))} (the inbox- folders). "
+              "You can delete those if you still have the originals.")
+
+
 def upload(paths: list[str], work: str = "work", serial: str | None = None, keep_on_emulator: bool = False) -> int:
+    """Upload in small batches, so it needs little free disk and can carry on where it stopped."""
+    from . import auth
     from .check import check
-    print("Safety check: is uploading still free?")
-    if check(work) != 0:
-        print("Stopping. Nothing was uploaded.")
-        return 1
+    from .uploader import upload_folder
+    from .web import _upload_keys
     files = collect(paths)
     if not files:
         print("No photos or videos found.")
         return 1
-    size = sum(os.path.getsize(f) for f in files)
-    batch = time.strftime("inbox-%Y%m%d-%H%M%S")
-    out = os.path.join(work, "staged", batch)
-    os.makedirs(out, exist_ok=True)
-    print(f"Preparing {len(files)} files ({size/1e6:.0f} MB). Your originals are not changed.")
+    print("Safety check: is uploading still free?")
+    if check(work) != 0:
+        print("Stopping. Nothing was uploaded.")
+        return 1
+    checked = time.time()
+    _mention_leftovers(work)
 
+    done = _load_progress(work)
+    keys = {f: _key(f) for f in files}
+    todo = [f for f in files if keys[f] not in done]
+    if len(todo) < len(files):
+        print(f"Carrying on from last time: {len(files) - len(todo)} of {len(files)} files are already uploaded.")
+    batches = _batches(todo)
+    size = sum(os.path.getsize(f) for f in todo)
+    print(f"{len(todo)} files to upload ({size/1e6:.0f} MB) in {len(batches)} part(s). Your originals are not changed.")
+
+    direct = bool(auth.load(work))
+    stamp = time.strftime("inbox-%Y%m%d-%H%M%S")
+    names: set[str] = set()  # across all parts, so kept emulator copies never overwrite each other
+    failed: list[str] = []
+    dated, empty_parts = 0, 0
     et = ExifTool()
-    staged, dated = [], 0
     try:
-        for f in files:
-            dst = os.path.join(out, os.path.basename(f))
-            base, ext = os.path.splitext(dst)
-            k = 1
-            while os.path.exists(dst):
-                dst = f"{base}_{k}{ext}"
-                k += 1
-            shutil.copy2(f, dst)
-            is_video = ext.lower() in VIDEO_EXTS
-            tag = "-QuickTime:CreateDate" if is_video else "-DateTimeOriginal"
-            has = et.run("-s3", tag, dst).strip()
-            if not has or has.startswith("0000"):
-                when = date_from_name(os.path.basename(f))
-                if when:
-                    if is_video:  # QuickTime dates are stored in UTC
-                        u = when.astimezone(dt.timezone.utc).strftime("%Y:%m:%d %H:%M:%S")
-                        et.run("-overwrite_original", "-m", f"-QuickTime:CreateDate={u}", dst)
-                    else:
-                        et.run("-overwrite_original", "-m", f"-DateTimeOriginal={when.strftime('%Y:%m:%d %H:%M:%S')}", dst)
-                    os.utime(dst, (when.timestamp(), when.timestamp()))
-                    dated += 1
-            staged.append(dst)
+        for i, group in enumerate(batches, 1):
+            if time.time() - checked > RECHECK_SECONDS:
+                print("Checking again that uploading is still free...")
+                if check(work) != 0:
+                    print("Stopped. Run the same upload again later to carry on.")
+                    return 1
+                checked = time.time()
+            sizes = [os.path.getsize(f) for f in group]
+            need = sum(sizes) + max(sizes) + SPARE_BYTES  # filling in a date briefly makes a second copy
+            os.makedirs(work, exist_ok=True)
+            free = shutil.disk_usage(os.path.abspath(work)).free
+            if free < need:
+                print(f"Not enough free disk space for the next part: need {need/1e9:.1f} GB, have {free/1e9:.1f} GB. "
+                      "Free up some space, then run the same upload again to carry on.")
+                return 3
+            print(f"\nPart {i} of {len(batches)}: {len(group)} files ({sum(sizes)/1e6:.0f} MB)")
+            batch = f"{stamp}-{i:03d}"
+            out = os.path.join(work, "staged", batch)
+            os.makedirs(out)
+            try:
+                staged: dict[str, str] = {}  # copy's name -> original
+                for f in group:
+                    try:
+                        dst, added = _stage(et, f, out, names)
+                    except OSError as e:
+                        if e.errno == errno.ENOSPC:
+                            raise
+                        print(f"  can't read {f} ({e.strerror or e})")
+                        failed.append(f)
+                        continue
+                    staged[os.path.basename(dst)] = f
+                    dated += added
+                if not staged:
+                    continue
+                try:
+                    ok = upload_folder(out, work, serial)
+                except ValueError as e:  # the uploader doesn't take any of these files
+                    print(f"  {e}")
+                    ok = False
+                sent = set(_upload_keys(work, batch)) if direct else set(staged) if ok else set()
+                done |= {keys[f] for name, f in staged.items() if name in sent}
+                _save_progress(work, done)
+                failed += [f for name, f in staged.items() if name not in sent]
+                if ok and not direct and not keep_on_emulator:
+                    _remove_from_emulator(list(staged), serial)
+                empty_parts = 0 if sent else empty_parts + 1
+            finally:
+                shutil.rmtree(out, ignore_errors=True)
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(work, "staged", f"{batch}-upload.json"))
+            if empty_parts == 2:
+                print("Two parts in a row failed completely, so this stopped. Check your internet, "
+                      "then run the same upload again to carry on.")
+                return 2
     finally:
         et.close()
+
     if dated:
         print(f"Filled in the date from the file name for {dated} file(s).")
-
-    from . import auth
-    from .uploader import upload_folder
-    if not upload_folder(out, work, serial):
-        print(f"Upload didn't fully finish. Staged copies kept in: {out}")
+    if failed:
+        print(f"\n{len(failed)} file(s) weren't uploaded:")
+        for f in failed[:10]:
+            print(f"  {f}")
+        if len(failed) > 10:
+            print(f"  ...and {len(failed) - 10} more")
+        print("The rest are backed up. Run the same upload again to retry only these.")
         return 2
-    print("Backed up for free.")
-    if not auth.load(work) and not keep_on_emulator:
-        names = [os.path.basename(s) for s in staged]
-        for s in range(0, len(names), 50):
-            quoted = " ".join("'" + device.CAMERA_DIR + "/" + n.replace("'", "'\\''") + "'" for n in names[s:s + 50])
-            device.adb("shell", "rm -f " + quoted, serial=serial, check=False)
-    shutil.rmtree(out, ignore_errors=True)
-    print("Done. Your files on the PC are untouched.")
+    _save_progress(work, done - set(keys.values()))
+    print("Done. Everything is backed up for free, and your files on the PC are untouched.")
     return 0
+
+
+def _remove_from_emulator(names: list[str], serial: str | None) -> None:
+    for s in range(0, len(names), 50):
+        quoted = " ".join("'" + device.CAMERA_DIR + "/" + n.replace("'", "'\\''") + "'" for n in names[s:s + 50])
+        device.adb("shell", "rm -f " + quoted, serial=serial, check=False)
