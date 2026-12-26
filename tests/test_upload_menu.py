@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 import gphotos_freer
-from gphotos_freer import inbox, menu, pipeline, update
+from gphotos_freer import inbox, menu, pipeline, update, web
 
 
 class FakeExif:
@@ -164,6 +164,79 @@ class MenuTest(Base):
     def test_update_in_a_clone(self):
         self.assertEqual(self.menu("8", "7", version="9.0", how="git"), 0)
         self.assertIn("git pull", self.out.getvalue())
+
+
+class AlbumTest(Base):
+    """web.trash() against a pretend Google: old copies go only once the new ones have their albums."""
+    def setUp(self):
+        super().setUp()
+        self.patch("time.sleep", lambda s: None)
+        self.lib = {}
+        for i in "abcd":
+            self.lib["old" + i] = {"albums": [], "favorite": False, "dedupKey": "d-old" + i}
+            self.lib["new" + i] = {"albums": [], "favorite": False, "dedupKey": "d-new" + i}
+        self.lib["olda"]["albums"] = [self.album("trip"), self.album("family", shared=True)]
+        self.lib["olda"]["favorite"] = True
+        self.lib["oldb"]["albums"] = [self.album("trip"), self.album("best")]
+        self.trashed, self.broken = [], set()
+        folder = os.path.join(self.work, "staged", "b")
+        os.makedirs(folder)
+        man = [{"file": i + ".jpg", "name": i + ".jpg", "mediaKey": "old" + i, "dedupKey": "d-old" + i, "size": 5,
+                "url": "https://photos.google.com/photo/x"} for i in "abcd"]
+        with open(os.path.join(folder, "manifest.json"), "w") as f:
+            json.dump(man, f)
+        with open(folder + "-upload.json", "w") as f:
+            json.dump({f"{folder}/{i}.jpg": "new" + i for i in "abcd"}, f)
+        page = mock.Mock(url="https://photos.google.com/u/0/")
+        self.patch("gphotos_freer.web.session", lambda w: contextlib.nullcontext((None, page)))
+        self.patch("gphotos_freer.web.call", self.google)
+
+    @staticmethod
+    def album(name, shared=False):
+        return {"key": name, "title": name, "shared": shared}
+
+    def google(self, page, work, js, arg=None):
+        if "recentUploads" in js:
+            return []
+        if "spaceInfo" in js:
+            return {k: {"takesUpSpace": k.startswith("old") and "d-" + k not in self.trashed, "original": True,
+                        "size": 5, "taken": 1} for k in arg}
+        if "belongings" in js:
+            return {k: json.loads(json.dumps(self.lib[k])) for k in arg if k in self.lib}
+        if "addToAlbum" in js:
+            if arg[0] not in self.broken:
+                for k in arg[1]:
+                    self.lib[k]["albums"].append(self.album(arg[0]))
+            return None
+        if "favorite" in js:
+            for v in self.lib.values():
+                v["favorite"] |= v["dedupKey"] in arg
+            return None
+        self.trashed += arg
+        return len(arg)
+
+    def albums(self, key):
+        return [a["key"] for a in self.lib[key]["albums"]]
+
+    def test_carries_over_own_albums_and_favourites(self):
+        self.assertEqual(web.trash(self.work, "b", yes=True), 0)
+        self.assertEqual((self.albums("newa"), self.albums("newb"), self.albums("newc")), (["trip"], ["trip", "best"], []))
+        self.assertEqual([k for k in self.lib if k.startswith("new") and self.lib[k]["favorite"]], ["newa"])
+        self.assertEqual(len(self.trashed), 4)
+
+    def test_keeps_old_copies_when_it_does_not_work(self):
+        self.broken = {"best"}
+        del self.lib["oldd"]  # can't be read
+        self.assertEqual(web.trash(self.work, "b", yes=True), 2)
+        self.assertEqual(self.trashed, ["d-olda", "d-oldc"])
+        self.assertEqual(web.trash.last["missing"], 2)
+
+    def test_cancelling_changes_nothing(self):
+        with mock.patch("builtins.input", return_value="no"):
+            self.assertEqual(web.trash(self.work, "b"), 1)
+        self.assertEqual((self.trashed, self.albums("newa")), ([], []))
+        with open(os.path.join(self.work, "review-b.html"), encoding="utf-8") as f:
+            self.assertIn("Favourite, trip, family (shared, not kept)", f.read())
 
 
 class VersionTest(unittest.TestCase):

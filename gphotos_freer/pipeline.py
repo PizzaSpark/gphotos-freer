@@ -90,7 +90,7 @@ def run(work: str, chunk_gb: float | None = 10, which: str = "all", yes: bool = 
         code = web.trash(work, batch, since_hours=hours, yes=yes)
         res = getattr(web.trash, "last", {})
         if code != 0 or res.get("missing"):
-            print("Some new copies weren't found yet, so this round stopped before cleanup. "
+            print("Some old copies are still there (see above), so this round stopped before cleanup. "
                   "Wait a bit and run `trash --batch " + batch + "` again.")
             return 2
         _cleanup(work, batch, serial)

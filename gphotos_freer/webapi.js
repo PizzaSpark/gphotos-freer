@@ -126,6 +126,38 @@
       return null;
     },
 
+    // Albums and favourite mark of each item: {key: {albums: [{key, title, shared}], favorite, dedupKey}}.
+    // An item that couldn't be read is left out.
+    async belongings(mediaKeys, parallel = 10) {
+      const out = {};
+      for (let s = 0; s < mediaKeys.length; s += parallel) {
+        await Promise.all(mediaKeys.slice(s, s + parallel).map(async mk => {
+          try {
+            const [ext, item] = await Promise.all([rpc('fDcn4b', [mk, 1, null, null, 1]),
+                                                   rpc('VrseUb', [mk, null, null, null, null])]);
+            const extra = item[0].find(x => x && typeof x === 'object' && !Array.isArray(x) && '163238866' in x);
+            const albums = (ext[0][19] || []).map(a => {
+              const d = a.at(-1)['72930366'];
+              return { key: a[0], title: d[1] || '', shared: !!d[4] };
+            });
+            if (ext[0][0] === mk && item[0][3] && extra) {
+              out[mk] = { albums, favorite: extra['163238866']?.[0] === true, dedupKey: item[0][3] };
+            }
+          } catch (e) { /* left out */ }
+        }));
+      }
+      return out;
+    },
+
+    // Adding something that's already in the album changes nothing.
+    async addToAlbum(albumKey, mediaKeys) {
+      for (let s = 0; s < mediaKeys.length; s += 50) await rpc('E1Cajb', [mediaKeys.slice(s, s + 50), albumKey]);
+    },
+
+    async favorite(dedupKeys) {
+      await rpc('Ftfh0', [dedupKeys.map(k => [null, k]), [1]]);
+    },
+
     // Move items to Trash by dedup key (reversible from Trash for 60 days).
     async trash(dedupKeys) {
       const done = [];

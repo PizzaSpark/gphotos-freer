@@ -364,26 +364,89 @@ def trash(work: str, batch: str, since_hours: float = 48, yes: bool = False) -> 
         if not ready:
             return 0 if not missing else 2
 
+        print("Looking up their albums and favourites...")
+        has = call(page, work, "ks => gpf.belongings(ks)", [m["mediaKey"] for m in ready])
+        _print_belongings(ready, has)
         review = os.path.join(work, f"review-{batch}.html")
-        _write_review(ready, review, accounts.url_index(page.url))
+        _write_review(ready, review, accounts.url_index(page.url), has)
         mb = sum(int(m.get("spaceTaken") or 0) for m in ready) / 1e6
         print(f"\nReview: {os.path.abspath(review)}")
         print(f"{len(ready)} old copies ({mb:.0f} MB) will be moved to Trash (not deleted forever).")
         if not yes and input(f"Type DELETE {len(ready)} to continue: ").strip() != f"DELETE {len(ready)}":
             print("Cancelled. Nothing was trashed.")
             return 1
-        n = 0
+        n, kept_back = 0, []
         for i in range(0, len(ready), 100):  # small steps, each logged, so a cut-off run can simply be repeated
-            step = ready[i:i + 100]
+            step, failed = _put_back(page, work, ready[i:i + 100], has)
+            kept_back += failed
+            if not step:
+                continue
             n += call(page, work, "dks => gpf.trash(dks)", [m["dedupKey"] for m in step])
             with open(os.path.join(work, f"trash-log-{batch}.json"), "a", encoding="utf-8") as f:
                 f.write(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "trashed": [m["mediaKey"] for m in step]}) + "\n")
             print(f"  {n}/{len(ready)}", flush=True)
-        after = call(page, work, "ks => gpf.spaceInfo(ks)", [m["mediaKey"] for m in ready])
-        left = sum(1 for m in ready if after.get(m["mediaKey"], {}).get("takesUpSpace"))
+        gone = [m for m in ready if m not in kept_back]
+        after = call(page, work, "ks => gpf.spaceInfo(ks)", [m["mediaKey"] for m in gone])
+        left = sum(1 for m in gone if after.get(m["mediaKey"], {}).get("takesUpSpace"))
     print(f"Moved {n} to Trash. Still taking space afterwards: {left}.")
     print("You can restore them from Trash for 60 days. If your storage hasn't gone down, empty the Trash in Google Photos.")
+    if kept_back:
+        trash.last["missing"] += len(kept_back)
+        print(f"{len(kept_back)} old copies were NOT trashed, because their albums or favourites couldn't be copied to the "
+              "new ones: " + ", ".join(m["file"] for m in kept_back[:5]) + ("..." if len(kept_back) > 5 else ""))
+        return 2
     return 0
+
+
+def _own_albums(info: dict) -> dict[str, str]:
+    """{album key: title}, without shared ones: adding there would show up for the other people in it."""
+    return {a["key"]: a["title"] for a in info["albums"] if not a["shared"]}
+
+
+def _print_belongings(ready: list[dict], has: dict) -> None:
+    infos = [has[m["mediaKey"]] for m in ready if m["mediaKey"] in has]
+    albums = {k for i in infos for k in _own_albums(i)}
+    in_albums, favs = sum(1 for i in infos if _own_albums(i)), sum(1 for i in infos if i["favorite"])
+    shared = sum(1 for i in infos if any(a["shared"] for a in i["albums"]))
+    if in_albums or favs:
+        print(f"  to carry over: {in_albums} items in {len(albums)} album(s), {favs} favourites")
+    if shared:
+        print(f"  in shared albums: {shared} (the new copies are NOT added there, because the other people would see it)")
+
+
+def _put_back(page, work: str, items: list[dict], has: dict) -> tuple[list[dict], list[dict]]:
+    """Put new copies in the old ones' albums and favourites, then ask Google whether it worked.
+    Returns (ok, failed); only the ok ones may be trashed."""
+    known = [m for m in items if m["mediaKey"] in has]
+    need = [m for m in known if _own_albums(has[m["mediaKey"]]) or has[m["mediaKey"]]["favorite"]]
+    bad = {m["mediaKey"] for m in items} - {m["mediaKey"] for m in known}
+    if need:
+        now = call(page, work, "ks => gpf.belongings(ks)", [m["newKey"] for m in need])
+        albums: dict[str, list[str]] = {}
+        for m in need:
+            for a in _own_albums(has[m["mediaKey"]]):
+                albums.setdefault(a, []).append(m["newKey"])
+        favs = [now[m["newKey"]]["dedupKey"] for m in need if has[m["mediaKey"]]["favorite"] and m["newKey"] in now]
+        try:
+            for a, keys in albums.items():
+                call(page, work, "([a, ks]) => gpf.addToAlbum(a, ks)", [a, keys])
+            if favs:
+                call(page, work, "ds => gpf.favorite(ds)", favs)
+        except Exception as e:
+            print(f"  problem copying albums or favourites: {str(e).splitlines()[0][:150]}")
+
+        def done(m: dict) -> bool:
+            old, new = has[m["mediaKey"]], now.get(m["newKey"])
+            return bool(new) and set(_own_albums(old)) <= {a["key"] for a in new["albums"]} and (new["favorite"] or not old["favorite"])
+        left = need
+        for attempt in range(5):  # it can take Google a few seconds to show
+            now = call(page, work, "ks => gpf.belongings(ks)", [m["newKey"] for m in left])
+            left = [m for m in left if not done(m)]
+            if not left:
+                break
+            time.sleep(3)
+        bad |= {m["mediaKey"] for m in left}
+    return [m for m in items if m["mediaKey"] not in bad], [m for m in items if m["mediaKey"] in bad]
 
 
 def _upload_keys(work: str, batch: str) -> dict[str, str]:
@@ -419,20 +482,27 @@ def _match(man: list[dict], old: dict, new: dict, uploaded: dict[str, str]) -> t
         key = next((k for k in keys if o.get("takesUpSpace") and good(m, k)), None)
         if key:
             used.add(key)
+            m["newKey"] = key
             ready.append(m)
         else:
             missing.append(m)
     return ready, missing, already
 
 
-def _write_review(items: list[dict], path: str, index: int = 0):
+def _write_review(items: list[dict], path: str, index: int = 0, has: dict | None = None):
+    def keeps(m: dict) -> str:
+        info = (has or {}).get(m["mediaKey"])
+        if not info:
+            return "couldn't be read, so this one stays"
+        lost = [a["title"] + " (shared, not kept)" for a in info["albums"] if a["shared"]]
+        return html.escape(", ".join((["Favourite"] if info["favorite"] else []) + list(_own_albums(info).values()) + lost))
     rows = "".join(f"<tr><td>{i}</td><td><a href='{html.escape(accounts.with_index(m['url'], index))}' target=_blank>{html.escape(m['name'])}</a></td>"
-                   f"<td>{m.get('taken','')[:10]}</td><td>{m.get('kind','')}</td>"
+                   f"<td>{m.get('taken','')[:10]}</td><td>{m.get('kind','')}</td><td>{keeps(m)}</td>"
                    f"<td class=n>{int(m.get('spaceTaken') or 0)/1e6:.2f}</td></tr>" for i, m in enumerate(items, 1))
     with open(path, "w", encoding="utf-8") as f:
         f.write("<!doctype html><meta charset=utf-8><title>Review: old copies to trash</title>"
                 "<style>body{font:15px system-ui;margin:24px;max-width:900px}td,th{padding:4px 10px;text-align:left}"
                 "tr:nth-child(even){background:#f3f3f3}.n{text-align:right}</style>"
                 f"<h1>{len(items)} old copies to move to Trash</h1><p>Each has a new free copy already uploaded. "
-                "Links open the <b>old</b> copy.</p><table><tr><th>#</th><th>Name</th><th>Taken</th><th>Kind</th>"
+                "Links open the <b>old</b> copy.</p><table><tr><th>#</th><th>Name</th><th>Taken</th><th>Kind</th><th>Albums</th>"
                 f"<th class=n>MB</th></tr>{rows}</table>")
