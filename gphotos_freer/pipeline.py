@@ -55,8 +55,9 @@ def run(work: str, chunk_gb: float | None = 10, which: str = "all", yes: bool = 
         print(f"\n=== Round {n}: " + (f"up to {chunk_gb:g} GB ===" if chunk_gb else "everything ==="))
         found = web.scan(work)
         left = [x for x in found if which == "all" or web._kind(x) == which]
-        live = [x for x in left if x.get("live")]  # download() leaves these alone, so they're never "left to do"
-        left = [x for x in left if not x.get("live")]
+        known = web.live_photos(work)  # download() leaves these alone, so they're never "left to do"
+        live = [x for x in left if x["mediaKey"] in known]
+        left = [x for x in left if x["mediaKey"] not in known]
         if not left:
             if live:
                 mb = sum(int(x.get("spaceTaken") or 0) for x in live) / 1e6
@@ -75,6 +76,9 @@ def run(work: str, chunk_gb: float | None = 10, which: str = "all", yes: bool = 
         started = time.time()
         web.download(work, batch, which, max_bytes=int(chunk_gb * 1e9) if chunk_gb else None)
         manifest = json.load(open(os.path.join(work, "staged", batch, "manifest.json"), encoding="utf-8"))
+        if not manifest and web.live_photos(work) - known:
+            print("These were all Live Photos, which stay as they are. Going on with the rest.")
+            continue
         if not manifest:
             print(f"None of the {len(left)} items left could be copied (see the reasons above), so this stopped. "
                   "Nothing was trashed. Run it again to retry.")

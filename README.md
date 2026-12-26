@@ -27,7 +27,8 @@ picture and asks Google whether it takes up space.
 >   place in shared albums**: the tool doesn't add to those, because the other people would see it.
 >   If an album has its own order or cover photo, check it afterwards.
 >   Face groups are recalculated by Google. Edits, captions and places you added in Google Photos can be lost too,
->   because the original file is what gets copied. Live Photos are left as they are.
+>   because the original file is what gets copied. Motion photos (Pixel, Samsung) are copied with their video. iPhone Live Photos
+>   keep it in a second file, so they're left as they are.
 > - Old copies are only ever moved to **Trash** (restorable for 60 days). The tool never empties
 >   Trash; you do that yourself once you're happy.
 

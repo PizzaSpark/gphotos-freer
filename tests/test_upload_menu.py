@@ -159,7 +159,9 @@ class RunTest(Base):
             return pipeline.run(self.work)
 
     def test_only_live_photos_left_is_done(self):
-        self.assertEqual(self.run_with([{"name": "a.heic", "live": True, "spaceTaken": 5_000_000}]), 0)
+        with open(os.path.join(self.work, "live-photos.json"), "w") as f:
+            f.write('["a"]')
+        self.assertEqual(self.run_with([{"mediaKey": "a", "name": "a.heic", "live": True, "spaceTaken": 5_000_000}]), 0)
         self.assertIn("All done! Only 1 Live Photos", self.out.getvalue())
 
     def test_nothing_left(self):

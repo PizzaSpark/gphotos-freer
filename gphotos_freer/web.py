@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import hashlib
 import html
 import json
+import mmap
 import os
 import re
 import shutil
@@ -116,6 +118,42 @@ def scan(work: str) -> list[dict]:
     return found
 
 
+# ---------------------------------------------------------------- motion photos and Live Photos
+
+# Google marks both as "live". A motion photo (Pixel, Samsung) has its video inside the photo file, so copying the file
+# copies everything. An iPhone's Live Photo has it in a second file, and only one of the two could be copied.
+LIVE_PHOTO = "it's a Live Photo with its video in a second file"
+_VIDEO_START = re.compile(rb"ftyp(?:mp4[12]|iso[m2456]|avc1|qt  |M4V |3gp[45]|MSNV)")
+
+
+def _video_inside(path: str) -> int:
+    """How many bytes at the end of a photo are its video, or 0 without one."""
+    size = os.path.getsize(path)
+    if size < 16:
+        return 0
+    with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        found = _VIDEO_START.search(m, 8)  # a HEIC photo starts with "ftyp" too, but at 4
+        return size - (found.start() - 4) if found else 0
+
+
+def _end_hash(path: str, count: int) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        f.seek(-count, os.SEEK_END)
+        while part := f.read(1 << 20):
+            h.update(part)
+    return h.hexdigest()
+
+
+def live_photos(work: str) -> set[str]:
+    """Media keys that turned out to be Live Photos, so they aren't downloaded again every time."""
+    try:
+        with open(os.path.join(work, "live-photos.json"), encoding="utf-8") as f:
+            return set(json.load(f))
+    except (OSError, ValueError):
+        return set()
+
+
 # ---------------------------------------------------------------- download
 
 def _taken_dt(x: dict) -> dt.datetime | None:
@@ -194,7 +232,7 @@ async def _download_async(work: str, todo: list[dict], workers: int, on_file, in
             # Videos etc.: use the website's zip download. Straight to disk: videos can be bigger than memory.
             import zipfile
             tmp = os.path.join(work, "staged", "download.tmp")
-            for group in _zip_groups(no_link):
+            for group in _zip_groups([x for x in no_link if not x.get("live")]) + [[x] for x in no_link if x.get("live")]:
                 try:
                     z = await _acall(page, work, "ks => gpf.zipUrl(ks)", [x["mediaKey"] for x in group])
                     if not z:
@@ -208,6 +246,9 @@ async def _download_async(work: str, todo: list[dict], workers: int, on_file, in
                         continue
                     with zipfile.ZipFile(tmp) as zf:
                         if len(zf.namelist()) > len(group):  # a Live Photo is a photo plus a video
+                            if group[0].get("live"):
+                                on_file(group[0], None, LIVE_PHOTO)
+                                continue
                             raise RuntimeError("an item has more than one file")
                         by_name = {os.path.basename(n).lower(): n for n in zf.namelist()}
                         for x in group:
@@ -233,10 +274,11 @@ def download(work: str, batch: str, which: str = "all", limit: int | None = None
     with open(os.path.join(work, "space-scan.json"), encoding="utf-8") as f:
         found = json.load(f)["found"]
     sel = [x for x in found if (which == "all" or _kind(x) == which) and x["mediaKey"] not in (exclude or set())]
-    live = sum(1 for x in sel if x.get("live"))
-    if live:
-        print(f"Leaving {live} Live Photos as they are: only half of each could be copied.")
-        sel = [x for x in sel if not x.get("live")]
+    live = live_photos(work)
+    known = sum(1 for x in sel if x["mediaKey"] in live)
+    if known:
+        print(f"Leaving {known} Live Photos as they are: only half of each could be copied.")
+        sel = [x for x in sel if x["mediaKey"] not in live]
     if limit:
         sel = sel[:limit]
     if max_bytes:  # take items (oldest first in scan order) until the chunk is full
@@ -263,12 +305,18 @@ def download(work: str, batch: str, which: str = "all", limit: int | None = None
     def save():
         with open(man_path, "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=1)
+        with open(os.path.join(work, "live-photos.json"), "w", encoding="utf-8") as f:
+            json.dump(sorted(live), f)
 
     et = ExifTool()
-    stats = {"ok": 0, "failed": 0}
+    stats = {"ok": 0, "failed": 0, "live": 0}
 
     def on_file(x, body, err):
         """body: bytes, or an open file to copy from."""
+        if err == LIVE_PHOTO:
+            live.add(x["mediaKey"])
+            stats["live"] += 1
+            return
         if body is None:
             stats["failed"] += 1
             print(f"  failed: {x.get('name')} ({err})")
@@ -277,6 +325,10 @@ def download(work: str, batch: str, which: str = "all", limit: int | None = None
         path = _unique_path(out, name)
         with open(path, "wb") as f:
             f.write(body) if isinstance(body, bytes) else shutil.copyfileobj(body, f, 1 << 20)
+        video = _video_inside(path) if x.get("live") else 0
+        if x.get("live") and not video:
+            os.remove(path)
+            return on_file(x, None, LIVE_PHOTO)
         got, want = os.path.getsize(path), int(x.get("size") or 0)
         if want and got != want:  # never replace an original with something else
             os.remove(path)
@@ -284,7 +336,10 @@ def download(work: str, batch: str, which: str = "all", limit: int | None = None
             print(f"  failed: {name} (got {got} bytes, expected {want})")
             return
         try:
+            before = _end_hash(path, video) if video else None
             _mark(et, path, _taken_dt(x))
+            if video and _end_hash(path, video) != before:
+                raise ValueError("its video changed while preparing it, so it stays as it is")
         except ValueError as e:
             os.remove(path)
             stats["failed"] += 1
@@ -306,6 +361,8 @@ def download(work: str, batch: str, which: str = "all", limit: int | None = None
     finally:
         et.close()
         save()
+    if stats["live"]:
+        print(f"Left {stats['live']} Live Photos as they are: only half of each could be copied.")
     print(f"Done: {len(manifest)} files, {sum(m['size'] for m in manifest)/1e6:.0f} MB in {out}. "
           f"Failed: {stats['failed']} (re-run to retry).")
     return 0
