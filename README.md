@@ -35,7 +35,8 @@ picture and asks Google whether it takes up space.
 
 | You have | Get |
 |---|---|
-| A Windows PC | The PC tool: follow [The easy way](#the-easy-way-windows) below. It moves old photos onto free storage and uploads new ones. |
+| A Windows PC | The computer tool: follow [The easy way](#the-easy-way-windows) below. It moves old photos onto free storage and uploads new ones. |
+| A Mac | The same tool: follow [On a Mac](#on-a-mac) below. New, and not yet tried on a real library from a Mac. |
 | An Android phone | The [Android app](android/README.md#install). It backs up new photos by itself and frees up space. Still an early test version. |
 
 They work on their own; you only need the one you want.
@@ -72,6 +73,27 @@ Next time, double-click `Start.bat` again and it goes straight to the menu.
 To update a zip copy, use the command above, or extract the new zip and copy what's inside over your old folder,
 replacing the files. Keep the `work` folder: your sign-ins and progress are in it.
 
+## On a Mac
+
+Open **Terminal** (press Cmd+Space, type `Terminal`), paste this and press Enter:
+
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/PizzaSpark/gphotos-freer/main/install.sh)"
+```
+
+It asks before downloading the free programs it needs (Python and ExifTool). Those go into the tool's own folder, so
+it needs no admin password and changes nothing else on your Mac. If Google Chrome is missing, it opens Chrome's
+download page. Then it opens the same menu; start with **1**, Set up.
+
+- **Next time:** open **gphotos-freer** with Spotlight (Cmd+Space).
+- **To update:** pick **Update** in the menu when there's a new version, or run the same command again.
+- **If macOS asks** whether Terminal may open your Desktop, Documents or Downloads, allow it if your photos are there.
+- **Photos in Apple's Photos app:** select them, pick **File > Export > Export Unmodified Originals**, and upload that folder.
+- The Mac stays awake while the tool is open, but closing the lid still puts it to sleep.
+
+It lives in the `gphotos-freer` folder in your home folder. To remove it, delete that folder and
+`gphotos-freer` in the Applications folder inside your home folder.
+
 ### Signing in
 
 Setup opens a Google sign-in page in the tool's own Chrome window. You type your email and password there
@@ -80,15 +102,17 @@ option (for yourself). No phone, emulator or patched app needed.
 
 ## What you need
 
-`Start.bat` takes care of the first two.
+`Start.bat` and the Mac command take care of the first two.
 
 
-- Windows PC with **Python 3.10+** and **Google Chrome** (or Edge)
-- **ExifTool**: `winget install OliverBetz.ExifTool` (or `scoop install exiftool`)
+- A Windows PC or a Mac with **Python 3.11+** and **Google Chrome** (or Edge)
+- **ExifTool**: `winget install OliverBetz.ExifTool` (or `scoop install exiftool`), on a Mac `brew install exiftool`
 - **Only if signing in with the browser fails:** an Android device running a **ReVanced-patched Google Photos** + **ReVanced GmsCore**,
   to get your sign-in token. Either:
   - your own Android phone with USB debugging on (setup downloads adb for you, ~10 MB), or
   - an emulator on your PC (setup downloads it for you, ~4 GB, no Android Studio needed).
+
+  Setup can only prepare these on Windows. On a Mac, install adb and the two apps yourself.
 
   If you pick the Android way, `gphotos-freer setup` asks which one you want and only downloads what that choice needs.
 

@@ -22,7 +22,7 @@ def _free_gb(path: str) -> float:
 def _cleanup(work: str, batch: str, serial: str | None):
     from . import auth
     folder = os.path.join(work, "staged", batch)
-    files = [f for f in os.listdir(folder) if f != "manifest.json"]
+    files = [f for f in os.listdir(folder) if f != "manifest.json" and not f.startswith(".")]
     if auth.load(work):  # uploaded directly from the PC: nothing on the emulator
         for f in files:
             os.remove(os.path.join(folder, f))

@@ -12,6 +12,10 @@ CHROME_PATHS = [
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
     os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+] if os.name == "nt" else [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    os.path.expanduser("~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 ]
 PORT = 9333
 
@@ -36,7 +40,10 @@ def start_chrome(profile_dir: str) -> None:
     os.makedirs(profile_dir, exist_ok=True)
     subprocess.Popen([find_chrome(), f"--remote-debugging-port={PORT}", f"--user-data-dir={profile_dir}",
                       "--no-first-run", "--no-default-browser-check", "--window-size=1280,900",
-                      "https://photos.google.com/"])
+                      "https://photos.google.com/"],
+                     # On a Mac, Chrome would write its log into the menu and close on Ctrl+C.
+                     **({} if os.name == "nt" else {"start_new_session": True, "stdout": subprocess.DEVNULL,
+                                                    "stderr": subprocess.DEVNULL}))
     for _ in range(60):
         if _port_open(PORT):
             return

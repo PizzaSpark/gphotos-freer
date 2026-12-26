@@ -12,11 +12,11 @@ from . import auth, device
 
 
 def upload_folder(folder: str, work: str, serial: str | None = None, threads: int = 6) -> bool:
-    files = sorted(os.path.join(folder, f) for f in os.listdir(folder) if f != "manifest.json")
+    files = sorted(os.path.join(folder, f) for f in os.listdir(folder) if f != "manifest.json" and not f.startswith("."))
     token = auth.load(work)
     if token:
         from gpmc import Client
-        print(f"Uploading {len(files)} files directly from this PC ({threads} at a time)...")
+        print(f"Uploading {len(files)} files directly from this computer ({threads} at a time)...")
         out = Client(auth_data=token).upload(target=folder, threads=threads, show_progress=True,
                                              filter_exp="manifest.json", filter_exclude=True)
         with open(os.path.join(folder, "..", os.path.basename(folder) + "-upload.json"), "w", encoding="utf-8") as f:

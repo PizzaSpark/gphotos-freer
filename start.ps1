@@ -20,7 +20,7 @@ function Find-Python {
                 -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
     foreach ($exe in $found) {
         try {
-            $real = & $exe -c "import sys; print(sys.executable if sys.version_info >= (3, 10) else '')" 2>$null
+            $real = & $exe -c "import sys; print(sys.executable if sys.version_info >= (3, 11) else '')" 2>$null
             if ($LASTEXITCODE -eq 0 -and $real) { return "$real".Trim() }
         } catch {}
     }

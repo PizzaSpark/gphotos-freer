@@ -21,7 +21,8 @@ def adb_path() -> str:
     if os.path.exists(marker):
         with open(marker, encoding="utf-8-sig") as f:
             roots.append(f.read().strip())
-    roots.append(os.path.expandvars(r"%LOCALAPPDATA%\Android\Sdk"))
+    roots.append(os.path.expandvars(r"%LOCALAPPDATA%\Android\Sdk") if os.name == "nt"
+                 else os.path.expanduser("~/Library/Android/sdk"))
     for r in roots:
         p = os.path.join(r, "platform-tools", "adb.exe" if os.name == "nt" else "adb")
         if os.path.exists(p):

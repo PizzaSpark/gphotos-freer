@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 
 from . import device
@@ -24,6 +25,7 @@ BATCH_BYTES = 2_000_000_000
 BATCH_FILES = 500
 SPARE_BYTES = 1_000_000_000  # always left free on the disk
 RECHECK_SECONDS = 3600       # Google could close the trick in the middle of a long upload
+MAC_LIBRARY = ".photoslibrary"
 PROGRESS = "upload-progress.json"  # files already sent by an upload that isn't finished
 
 _PATTERNS = [
@@ -55,11 +57,18 @@ def collect(paths: list[str]) -> list[str]:
     files = []
     for p in paths:
         if os.path.isdir(p):
-            for root, _, names in os.walk(p):
+            for root, dirs, names in os.walk(p):
+                if any(part.endswith(MAC_LIBRARY) for part in os.path.abspath(root).split(os.sep)):
+                    print(f"Skipped the Mac's own photo library ({root}): most of it is thumbnails. To upload those photos, "
+                          "open the Photos app, select them, pick File > Export > Export Unmodified Originals, "
+                          "then upload that folder.")
+                    dirs.clear()
+                    continue
                 files += [os.path.join(root, n) for n in sorted(names)]
         elif os.path.isfile(p):
             files.append(p)
-    return [f for f in files if os.path.splitext(f)[1].lower() in MEDIA_EXTS]
+    # Macs put a small "._" file next to each photo on some drives; it isn't a photo.
+    return [f for f in files if os.path.splitext(f)[1].lower() in MEDIA_EXTS and not os.path.basename(f).startswith("._")]
 
 
 def _batches(files: list[str]) -> list[list[str]]:
@@ -145,6 +154,9 @@ def upload(paths: list[str], work: str = "work", serial: str | None = None, keep
     files = collect(paths)
     if not files:
         print("No photos or videos found.")
+        if sys.platform == "darwin":
+            print("If there are some, your Mac may be keeping Terminal out of that folder. Allow it in System Settings > "
+                  "Privacy & Security > Files and Folders, then try again.")
         return 1
     print("Safety check: is uploading still free?")
     if check(work) != 0:
@@ -237,7 +249,7 @@ def upload(paths: list[str], work: str = "work", serial: str | None = None, keep
         print("The rest are backed up. Run the same upload again to retry only these.")
         return 2
     _save_progress(work, done - set(keys.values()))
-    print("Done. Everything is backed up for free, and your files on the PC are untouched.")
+    print("Done. Everything is backed up for free, and your own files are untouched.")
     return 0
 
 

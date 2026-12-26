@@ -57,7 +57,7 @@ def cmd_prepare(args) -> int:
 def cmd_push(args) -> int:
     from . import device
     folder = os.path.join(args.work, "staged", args.batch)
-    files = sorted(os.path.join(folder, f) for f in os.listdir(folder) if f != "manifest.json")
+    files = sorted(os.path.join(folder, f) for f in os.listdir(folder) if f != "manifest.json" and not f.startswith("."))
     device.prepare_device(args.serial)
     print(f"Pushing {len(files)} files to the emulator...")
     device.push(files, args.serial, progress=lambda i, n: print(f"  {i}/{n}", end="\r"))
@@ -128,7 +128,7 @@ def main(argv=None) -> int:
     r.set_defaults(func=lambda a: __import__("gphotos_freer.pipeline", fromlist=["run"]).run(
         a.work, a.chunk_gb, a.which, a.yes, a.serial, a.rounds))
 
-    up = sub.add_parser("upload", help="Upload photos/videos from this PC for free (through the emulator)")
+    up = sub.add_parser("upload", help="Upload photos/videos from this computer for free (through the emulator)")
     up.add_argument("paths", nargs="+", help="Files or folders")
     up.add_argument("--work", default="work")
     up.add_argument("--serial", default=None)
@@ -136,7 +136,7 @@ def main(argv=None) -> int:
     up.set_defaults(func=lambda a: __import__("gphotos_freer.inbox", fromlist=["upload"]).upload(
         a.paths, a.work, a.serial, a.keep_on_emulator))
 
-    au = sub.add_parser("auth", help="Capture the sign-in token from the emulator for direct PC uploads (one time)")
+    au = sub.add_parser("auth", help="Capture the sign-in token from the emulator for direct uploads (one time)")
     au.add_argument("--work", default="work")
     au.add_argument("--serial", default=None)
     au.add_argument("--minutes", type=float, default=15)

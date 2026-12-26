@@ -35,6 +35,37 @@ class Base(unittest.TestCase):
         return p.start()
 
 
+class MacTest(Base):
+    def make(self, *parts):
+        path = os.path.join(self.src, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "w").close()
+        return path
+
+    def test_skips_mac_helper_files_and_the_photos_library(self):
+        want = [self.make("a.jpg"), self.make("sub", "b.jpg")]
+        self.make("._a.jpg")
+        self.make("Photos Library.photoslibrary", "resources", "derivatives", "c.jpg")
+        self.assertEqual(sorted(inbox.collect([self.src])), sorted(want))
+        self.assertEqual(self.out.getvalue().count("Export Unmodified Originals"), 1)
+        self.assertEqual(inbox.collect([os.path.join(self.src, "Photos Library.photoslibrary")]), [])
+
+    @unittest.skipIf(os.name == "nt", "Windows drops paths in quotes instead")
+    def test_folders_dragged_into_the_mac_terminal(self):
+        a, b = self.make("My Photos", "it's (1).jpg"), self.make("b.jpg")
+        esc = a.replace(" ", "\\ ").replace("'", "\\'").replace("(", "\\(").replace(")", "\\)")
+        self.assertEqual(menu.dropped(esc), [a])
+        self.assertEqual(menu.dropped(f"{esc} {b}"), [a, b])
+        self.assertEqual(menu.dropped(a), [a])
+        self.assertEqual(menu.dropped(f"'{b}'"), [b])
+        self.assertRaises(SystemExit, menu.dropped, esc + "x")
+
+    @unittest.skipIf(os.name != "nt", "Windows only")
+    def test_paths_in_quotes_on_windows(self):
+        self.assertEqual(menu.dropped('"C:\\My Photos"'), ["C:\\My Photos"])
+        self.assertEqual(menu.dropped(""), [])
+
+
 class UploadTest(Base):
     def setUp(self):
         super().setUp()

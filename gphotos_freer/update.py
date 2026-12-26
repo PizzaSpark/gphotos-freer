@@ -8,7 +8,7 @@ import threading
 from . import __version__
 
 VERSION_URL = "https://raw.githubusercontent.com/PizzaSpark/gphotos-freer/main/gphotos_freer/__init__.py"
-EXIT_CODE = 77  # tells start.ps1 to run the installer, then open the new version
+EXIT_CODE = 77  # tells start.ps1 or Start.command to run the installer, then open the new version
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 

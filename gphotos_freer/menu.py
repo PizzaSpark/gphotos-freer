@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,21 @@ def choose(question: str, options: list[str], default: int = 1) -> int:
 def ask(question: str, default: str = "") -> str:
     a = input(f"{question}{f' [{default}]' if default else ''}: ").strip().strip('"').strip("'")
     return a or default
+
+
+def dropped(text: str) -> list[str]:
+    """The files in what was typed or dragged in. A Mac writes My\\ Photos for "My Photos", and can add several."""
+    if os.name == "nt" or not text or os.path.exists(text):
+        text = text.strip('"').strip("'")
+        return [text] if text else []
+    try:
+        paths = [os.path.expanduser(p) for p in shlex.split(text)]
+    except ValueError:  # a quote in the name, typed by hand
+        return [text]
+    missing = [p for p in paths if not os.path.exists(p)]
+    if missing:
+        raise SystemExit(f"Can't find {missing[0]}")
+    return paths
 
 
 def yes(question: str, default: bool = True) -> bool:
@@ -90,7 +106,7 @@ def setup(work: str = "work") -> int:
             return _setup_browser(work)
 
     how = choose("How do you want to sign in?", [
-        "In a browser window on this PC  (easiest, nothing extra to install)",
+        "In a browser window on this computer  (easiest, nothing extra to install)",
         "On an Android phone or emulator with a patched Google Photos  (if the browser way fails)",
         "Back",
     ])
@@ -104,7 +120,7 @@ def setup(work: str = "work") -> int:
 
     pick = choose("Which Android device will you sign in on?", [
         "My own Android phone, over a USB cable  (downloads adb, ~10 MB)",
-        "An emulator on this PC  (downloads ~4 GB, needs Java 17 and ~8 GB disk)",
+        "An emulator on this computer  (downloads ~4 GB, needs Java 17 and ~8 GB disk)",
         "It's already set up (Photos is installed and I'm signed in)",
         "Back",
     ])
@@ -237,7 +253,7 @@ def main_menu(base: str = "work") -> int:
                 "Set up (first time)",
                 "See your storage and what takes up space",
                 "Free up space",
-                "Upload photos/videos from this PC",
+                "Upload photos/videos from this computer",
                 "Check uploads are still free",
                 "Switch or add an account",
                 "Exit",
@@ -272,10 +288,10 @@ def _do(pick: int, work: str) -> None:
     elif pick == 3:
         run_menu(work)
     elif pick == 4:
-        path = ask("Folder or file to upload (you can drag it into this window)")
-        if path:
+        paths = dropped(input("Folder or file to upload (you can drag it into this window): ").strip())
+        if paths:
             from .inbox import upload
-            upload([path], work)
+            upload(paths, work)
     elif pick == 5:
         from .check import check
         check(work)
