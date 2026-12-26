@@ -242,8 +242,7 @@ class AppModel(
     /** Finds everything that takes up space. */
     fun scan() = work("Looking for what takes up space...") {
         val found = web!!.scan { seen, taking -> doing("Looked at $seen items. $taking take up space.") }
-        val items = found.filter { !it.live }
-        state = state.copy(found = items, moved = earlierCopies(items), skipped = emptyMap(), advice = workspace.advice())
+        state = state.copy(found = found, moved = earlierCopies(found), skipped = emptyMap(), advice = workspace.advice())
         null
     }
 
@@ -584,7 +583,7 @@ class AppModel(
             row.why = why
             row.step = Step.Failed
             state = state.copy(skipped = state.skipped + (item.mediaKey to why))
-            if (++inARow == 20) throw UploadException("20 files in a row couldn't be copied, so it stopped. They were left as they were. Try the rest later.")
+            if (!item.live && ++inARow == 20) throw UploadException("20 files in a row couldn't be copied, so it stopped. They were left as they were. Try the rest later.")
         }
 
         /** Only copies that Google confirms are complete, original quality, free and on the right day count as done. */

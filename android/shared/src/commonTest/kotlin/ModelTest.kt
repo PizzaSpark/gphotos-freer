@@ -172,13 +172,14 @@ class ModelTest {
         var most = 0
         var bytes: (Int) -> Long = { 10 }
         var advised = 6
+        var live: (Int) -> Boolean = { false }
         val fetched = mutableListOf<Int>()
         val uploaded = mutableListOf<Int>()
         val store = FakeStore("a@gmail.com")
         val page = FakePage(emptyMap()) { js ->
             fun keys(call: String) = Regex("\"([^\"]+)\"").findAll(js.substringAfter("$call(").substringBefore(")")).map { it.groupValues[1] }.toList()
             when {
-                "gpf.scan()" in js -> """{"found":[${(1..count).joinToString { """{"mediaKey":"old$it","dedupKey":"dedup$it","name":"IMG_$it.jpg","size":${bytes(it)},"spaceTaken":10,"taken":0,"owned":true}""" }}]}"""
+                "gpf.scan()" in js -> """{"found":[${(1..count).joinToString { """{"mediaKey":"old$it","dedupKey":"dedup$it","name":"IMG_$it.jpg","size":${bytes(it)},"spaceTaken":10,"taken":0,"owned":true,"live":${live(it)}}""" }}]}"""
                 "gpf.spaceInfo" in js -> {
                     check(online) { "offline" }
                     keys("gpf.spaceInfo").joinToString(",", "{", "}") { """"$it":{"name":"x","size":${if (it == "check") testImage().size else 10},"takesUpSpace":${it.startsWith("old") || it in charged || (it == "check" && !uploadsFree)},"original":true}""" }
@@ -246,6 +247,17 @@ class ModelTest {
     }
 
     @Test
+    fun manyLivePhotosDoNotStopTheRest() = runTest {
+        val move = Move(60).apply { live = { it <= 50 } }
+        val model = model(move)
+        model.scan()!!.join()
+        move.beforeFetch = { if (it <= 50) throw UploadException("It's a Live Photo with its video in a second file.") }
+        model.moveAll()!!.join()
+        assertEquals((51..60).map { "new$it" }, model.copied)
+        assertEquals(50, model.state.skipped.size)
+    }
+
+    @Test
     fun copiesSeveralAtOnce() = runTest {
         for ((chosen, expected) in listOf(null to 6, 1 to 1, 8 to 8)) {
             val move = Move(60).apply { takes = 1000; store.options = Options(atOnce = chosen) }
@@ -304,7 +316,7 @@ class ModelTest {
         assertEquals(listOf("k1"), picked(Options(limitGb = 1))) // the first always counts
         for (o in listOf(Options(), Options(8, What.Photos, 10), Options(1))) assertEquals(o, Options.read(o.save()))
         assertEquals(Options(), Options.read("99,Nope,3"))
-        assertEquals(listOf(2, 2, 2, 4, 4), listOf(advise(true, true, null), advise(false, false, 90_000), advise(false, true, 900), advise(false, true, 0), advise(false, true, 90_000)).map { it.atOnce })
+        assertEquals(listOf(2, 2, 2, 4, 4, 4, 8), listOf(advise(true, true, 90_000), advise(false, false, 90_000), advise(false, true, 900), advise(false, true, 0), advise(false, true, null), advise(false, true, 19_000), advise(false, true, 90_000)).map { it.atOnce })
     }
 
     @Test

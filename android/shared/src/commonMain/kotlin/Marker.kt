@@ -74,6 +74,28 @@ private fun webp(size: Long, start: ByteArray): Marker? {
     return Marker(size, part, start.copyOf(4) + length(inside + part.size))
 }
 
+private val VIDEO_BRANDS = setOf("mp42", "mp41", "isom", "iso2", "iso4", "iso5", "iso6", "avc1", "qt  ", "M4V ", "3gp4", "3gp5", "MSNV")
+
+/**
+ * Whether a photo has its video inside the same file, like the motion photos of Pixel and Samsung phones. An iPhone's
+ * Live Photo doesn't: its video is a second file. [read] gives the next bytes of the file, or none at its end.
+ */
+fun hasVideoInside(read: () -> ByteArray): Boolean {
+    var at = 0L // where [window] starts in the file
+    var window = ByteArray(0)
+    while (true) {
+        val more = read()
+        if (more.isEmpty()) return false
+        window += more
+        for (i in 0..window.size - 8) { // a video starts with a "ftyp" box; so does a HEIC photo, but only at 4
+            if (window[i] == 'f'.code.toByte() && at + i > 4 && window.type(i) == "ftyp" && window.type(i + 4) in VIDEO_BRANDS) return true
+        }
+        val keep = minOf(7, window.size)
+        at += window.size - keep
+        window = window.copyOfRange(window.size - keep, window.size)
+    }
+}
+
 private fun ByteArray.u16(at: Int) = ((this[at].toInt() and 0xFF) shl 8) or (this[at + 1].toInt() and 0xFF)
 private fun ByteArray.u32(at: Int) = (u16(at).toLong() shl 16) or u16(at + 2).toLong()
 private fun ByteArray.type(at: Int) = CharArray(4) { (this[at + it].toInt() and 0xFF).toChar() }.concatToString()

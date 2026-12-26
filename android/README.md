@@ -25,9 +25,10 @@ It needs access to all your photos: without it, Android removes the place, date 
 If the phone shows battery options, pick **No restrictions**, or automatic backup may stop.
 
 Items moved this way keep their albums and favorites, but not their place in shared albums: the app doesn't add to
-those, because the other people would see it. Edits, comments, captions and places added in Google Photos can be lost too. Live Photos, unusual file types, and items
-whose date was changed are left as they are. RAW photos, HEIC motion photos and items from shared albums are new
-and not tried on real ones yet; each copy is still checked before you can trash the old one.
+those, because the other people would see it. Edits, comments, captions and places added in Google Photos can be lost too. Motion photos are copied
+with their video. iPhone Live Photos keep it in a second file, so they're left as they are, like unusual file types and
+items whose date was changed. RAW photos and motion photos were tested with made-up files, not ones from a real
+camera; each copy is still checked before you can trash the old one.
 
 ## Install
 

@@ -64,6 +64,10 @@ class PhoneWorkspace(private val context: Context) : Workspace {
         val zipped = download.inputStream().use { it.read() == 'P'.code && it.read() == 'K'.code }
         val original = if (zipped) File(folder, "original").also { unzip(download, it) } else download
         if (original.length() != item.size) throw UploadException("The download is incomplete.") // never replace an original with something else
+        if (item.live && !original.inputStream().use { file ->
+            val buffer = ByteArray(1 shl 16)
+            hasVideoInside { buffer.copyOf(maxOf(0, file.read(buffer))) }
+        }) throw UploadException("It's a Live Photo with its video in a second file.") // copying only the photo would lose the video
         val marker = RandomAccessFile(original, "r").use { file ->
             markerFor(item.size) { offset, count ->
                 file.seek(minOf(offset, item.size))

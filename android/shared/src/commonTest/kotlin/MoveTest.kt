@@ -46,6 +46,17 @@ class MoveTest {
     }
 
     @Test
+    fun tellsMotionPhotosFromLivePhotos() {
+        fun inside(file: ByteArray, step: Int) = file.toList().chunked(step).map { it.toByteArray() }.iterator().let { parts -> hasVideoInside { if (parts.hasNext()) parts.next() else ByteArray(0) } }
+        val heic = hex("00000018") + "ftypheic".encodeToByteArray() + ByteArray(40)
+        val video = hex("00000018") + "ftypmp42".encodeToByteArray() + ByteArray(20)
+        val jpeg = hex("FFD8FFE1") + ByteArray(50) + hex("FFD9")
+        for (step in listOf(1, 5, 11, 1000)) {
+            assertEquals(listOf(false, true, false, true), listOf(heic, heic + hex("00000024") + "mpvd".encodeToByteArray() + video, jpeg, jpeg + video).map { inside(it, step) }, "step $step")
+        }
+    }
+
+    @Test
     fun webpLengthIncludesTheNote() {
         val file = "RIFF".encodeToByteArray() + hex("1A000000") + "WEBPVP8 ".encodeToByteArray() + hex("0E000000") + ByteArray(14)
         val m = assertNotNull(marker(file))
