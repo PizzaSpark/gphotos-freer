@@ -42,8 +42,11 @@ class ScreensTest {
             "folders" to (on.copy(folders = folders) to Screen.Home),
             "space" to (home to Screen.Space),
             "space-found" to (found to Screen.Space),
+            "space-skipped" to (found.copy(skipped = mapOf("0" to "its date was changed in Google Photos", "1" to "this kind of file can't be moved yet"), options = Options(4, What.Photos, 5)) to Screen.Space),
             "space-copied" to (copied.copy(status = Status.Done("12 items copied for free. Next, review the old copies.", "Copies ready")) to Screen.Space),
             "space-none" to (home.copy(storage = Storage(gb, 15 * gb, gb, 0, 0)) to Screen.Space),
+            "folders-once" to (on.copy(folders = folders, once = true) to Screen.Home),
+            "settings" to (on to Screen.Settings),
             "review" to (copied to Screen.Review),
         )
         val picture = ImageIO.read(ByteArrayInputStream(testImage())).toComposeImageBitmap()

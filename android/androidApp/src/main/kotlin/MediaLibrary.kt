@@ -26,6 +26,10 @@ import java.io.File
 import java.io.IOException
 import java.security.DigestInputStream
 import java.security.MessageDigest
+import java.time.LocalDateTime
+import java.time.ZoneId
+
+private operator fun <T> List<T>.component6() = this[5]
 
 /** Photos and videos on the phone: ones the user picked, and folders for automatic backup. */
 class MediaLibrary(private val context: Context) : PhoneLibrary {
@@ -88,11 +92,11 @@ class MediaLibrary(private val context: Context) : PhoneLibrary {
     private fun address(type: Int, id: Long) = ContentUris.withAppendedId(
         if (type == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
 
-    override suspend fun newFiles(settings: BackupSettings): List<PickedFile> = withContext(Dispatchers.IO) {
-        if (!canRead()) throw UploadException("Automatic backup can't see your photos. Open the app and turn it on again.")
+    override suspend fun newFiles(settings: BackupSettings, all: Boolean): List<PickedFile> = withContext(Dispatchers.IO) {
+        if (!canRead()) throw UploadException("The app can't see your photos. Allow it in the phone's Settings, under Apps, Photos Freer, Permissions.")
         val done = doneFile(settings.email).takeIf { it.exists() }?.readLines()?.toSet().orEmpty()
         val marks = settings.folders.keys.joinToString { "?" }
-        rows("$MEDIA AND ${MediaColumns.BUCKET_ID} IN ($marks)", settings.folders.keys.toTypedArray()).filter { it.id !in done }
+        rows("$MEDIA AND ${MediaColumns.BUCKET_ID} IN ($marks)", settings.folders.keys.toTypedArray()).filter { all || it.id !in done }
     }
 
     override fun markDone(email: String, id: String) = doneFile(email).appendText("$id\n")
@@ -110,7 +114,11 @@ class MediaLibrary(private val context: Context) : PhoneLibrary {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
             if (it.moveToFirst()) { name = it.getString(0) ?: name; size = it.getLong(1) }
         }
-        return PickedFile(name, size) { onRead -> read(uri, name, System.currentTimeMillis() / 1000, onRead) }
+        return PickedFile(name, size) { onRead -> read(uri, name, nameDate(name) ?: (System.currentTimeMillis() / 1000), onRead) }
+    }
+
+    private fun nameDate(name: String) = dateFromName(name) { (y, mo, d, h, mi, s) ->
+        runCatching { LocalDateTime.of(y, mo, d, h, mi, s).atZone(ZoneId.systemDefault()).toEpochSecond() }.getOrNull()
     }
 
     private fun rows(where: String, values: Array<String>): List<PickedFile> {
@@ -122,7 +130,7 @@ class MediaLibrary(private val context: Context) : PhoneLibrary {
                 val (id, size, modified) = listOf(it.getLong(0), it.getLong(2), it.getLong(3))
                 val name = it.getString(1) ?: continue
                 if (size <= 0) continue
-                val taken = if (it.isNull(4)) modified else it.getLong(4) / 1000
+                val taken = if (!it.isNull(4)) it.getLong(4) / 1000 else nameDate(name) ?: modified
                 val uri = address(it.getInt(5), id).let { uri ->
                     // Without this, Android strips the place a photo was taken.
                     if (Build.VERSION.SDK_INT >= 29 && has(ACCESS_MEDIA_LOCATION)) MediaStore.setRequireOriginal(uri) else uri

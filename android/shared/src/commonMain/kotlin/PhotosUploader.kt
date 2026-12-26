@@ -78,6 +78,9 @@ class PhotosUploader(private val http: HttpClient, private val account: GoogleAc
         return UploadResult(key.decodeToString(), alreadyThere = false)
     }
 
+    /** Fails when Google can't be reached at all. Any answer is fine. */
+    suspend fun reach() { try { find(ByteArray(20)) } catch (_: UploadException) {} }
+
     /** The library's key for a file with this hash, or null if it isn't there. */
     private suspend fun find(sha1: ByteArray): String? = http.post("$DATA_URL/5084965799730810217") {
         photosHeaders()

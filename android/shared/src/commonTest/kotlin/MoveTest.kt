@@ -32,10 +32,36 @@ class MoveTest {
 
     @Test
     fun filesThatCouldBreakAreLeftAlone() {
-        assertNull(marker(box("ftyp", 12) + box("mpvd", 40)))              // motion photo
         assertNull(marker(box("ftyp", 12) + hex("00000000") + "mdat".encodeToByteArray() + ByteArray(9))) // runs to the end
         assertNull(marker(box("ftyp", 12) + ByteArray(5)))                 // something after the last box
         assertNull(marker("RIFF....WEBPVP8 ".encodeToByteArray()))
+    }
+
+    @Test
+    fun motionPhotoKeepsItsVideoWhereItCountsFrom() {
+        val start = box("ftyp", 12) + box("meta", 30) + box("mdat", 50)
+        val m = assertNotNull(marker(start + box("mpvd", 40)))
+        assertEquals(start.size.toLong(), m.position)
+        assertEquals(m.bytes.size, m.bytes[3].toInt())
+    }
+
+    @Test
+    fun webpLengthIncludesTheNote() {
+        val file = "RIFF".encodeToByteArray() + hex("1A000000") + "WEBPVP8 ".encodeToByteArray() + hex("0E000000") + ByteArray(14)
+        val m = assertNotNull(marker(file))
+        assertEquals(file.size.toLong(), m.position)
+        val result = m.head + file.drop(m.head.size) + m.bytes
+        assertEquals(result.size - 8, result[4].toInt())
+        assertEquals("RIFF", result.copyOf(4).decodeToString())
+        assertNull(marker(file + 0)) // something after its end
+    }
+
+    @Test
+    fun tiffAndRawGetTheNoteAtTheEnd() {
+        for (start in listOf("49492A00 08000000", "4D4D002A 00000008")) {
+            val file = hex(start) + ByteArray(30)
+            assertEquals(file.size.toLong(), assertNotNull(marker(file)).position)
+        }
     }
 
     @Test
@@ -60,5 +86,16 @@ class MoveTest {
         assertEquals(listOf(400L, 800L, 100L, 4L), listOf(now.handled, now.total, now.speed, now.secondsLeft))
         assertEquals(1, now.finished)
         assertEquals("about 1 minute" to "about 5 minutes", timeText(60) to timeText(290))
+    }
+
+    @Test
+    fun gifGetsACommentBeforeItsEnd() {
+        val gif = "GIF89a".encodeToByteArray() + ByteArray(20) + 0x3B
+        val m = assertNotNull(marker(gif))
+        assertEquals(gif.size - 1L, m.position)
+        assertEquals(listOf(0x21, 0xFE, 12), m.bytes.take(3).map { it.toInt() and 0xFF })
+        assertEquals(12 + 4, m.bytes.size)
+        assertEquals(0, m.bytes.last())
+        assertNull(marker(gif + 0)) // something after the end mark
     }
 }

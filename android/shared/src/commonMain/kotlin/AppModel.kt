@@ -16,10 +16,16 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.math.abs
 import kotlin.random.Random
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 import kotlin.time.Instant
 
 /** What the app is doing, or how the last thing went. */
@@ -50,6 +56,7 @@ interface AccountStore {
     fun copies(email: String): List<Copied>
     fun addCopy(email: String, copy: Copied)
     fun saveCopies(email: String, copies: List<Copied>)
+    var options: Options
 }
 
 /** What's remembered of a [Moved]. */
@@ -58,18 +65,22 @@ data class Copied(val oldKey: String, val newKey: String, val shared: Boolean)
 /** A file the user picked. [read] gives its exact size and hash, reporting the bytes read so far. */
 class PickedFile(val name: String, val size: Long, val id: String? = null, val read: suspend (onRead: (Long) -> Unit) -> LocalMedia)
 
-/** Room on the phone for one original at a time. */
+/** Room on the phone for the originals being copied. */
 interface Workspace {
     fun freeBytes(): Long
 
     /** Whether the internet is free to use, like most Wi-Fi. */
     fun onWifi(): Boolean
 
+    /** How many files at once suits this phone right now. */
+    fun advice(): Advice
+
     /** Downloads an original and adds the [Marker]. Fails unless its size is exactly right. */
     suspend fun fetch(url: String, item: CloudItem, onBytes: (Long) -> Unit): LocalMedia
 
     suspend fun picture(url: String): ImageBitmap?
-    fun clear()
+    fun clear(item: CloudItem)
+    fun clearAll()
 }
 
 /** An old copy that takes up space, and its new free copy. [shared]: the old one is in a shared album, which the new one won't join. */
@@ -84,13 +95,16 @@ data class HomeState(
     val refreshing: Boolean = false,
     val found: List<CloudItem>? = null,
     val moved: List<Moved> = emptyList(),
-    val skipped: Set<String> = emptySet(), // couldn't be copied; not tried again until the next search
+    val skipped: Map<String, String> = emptyMap(), // couldn't be copied, and why; not tried again until the next search
+    val options: Options = Options(),
+    val advice: Advice = Advice(4, "you're on Wi-Fi"),
     val check: FreeCheck = FreeCheck.Unknown,
     val status: Status = Status.Idle,
     val backups: List<BackupSettings> = emptyList(), // of all accounts
     val batteryLimited: Boolean = false, // the phone may stop the app in the background
     val update: Update? = null,
     val folders: List<BackupFolder>? = null, // while choosing what to back up
+    val once: Boolean = false, // the folders are for uploading now, not for automatic backup
 ) {
     val busy get() = status is Status.Working
     val backup get() = backups.find { it.email == email }
@@ -100,6 +114,9 @@ data class HomeState(
         val done = moved.mapTo(mutableSetOf()) { it.old.mediaKey }
         return found.orEmpty().filter { it.mediaKey !in done && it.mediaKey !in skipped && it.size > 0 }
     }
+
+    /** What the next copy does. */
+    val next: List<CloudItem> get() = options.pick(left)
 }
 
 class AppModel(
@@ -117,6 +134,7 @@ class AppModel(
     private var account: GoogleAccount? = null
     private var web: PhotosSite? = null
     private var waiting: String? = null // shown instead of the progress text while copying can't go on
+    private var checked: TimeMark? = null // when Google was last asked whether uploads are free
     private val previews = mutableMapOf<String, ImageBitmap>()
 
     init { select(store.last ?: store.emails().firstOrNull()) }
@@ -135,7 +153,7 @@ class AppModel(
         web = account?.let(site)
         account?.let { store.last = it.email }
         previews.clear()
-        state = HomeState(store.emails(), account?.email, pictures(), account?.let { store.storage(it.email) }, state.refreshing, status = state.status, backups = library.backups, batteryLimited = state.batteryLimited, update = state.update)
+        state = HomeState(store.emails(), account?.email, pictures(), account?.let { store.storage(it.email) }, state.refreshing, status = state.status, backups = library.backups, batteryLimited = state.batteryLimited, update = state.update, options = store.options, advice = workspace.advice())
     }
 
     private fun pictures() = store.emails().mapNotNull { email -> store.picture(email)?.let { email to it } }.toMap()
@@ -224,8 +242,8 @@ class AppModel(
     /** Finds everything that takes up space. */
     fun scan() = work("Looking for what takes up space...") {
         val found = web!!.scan { seen, taking -> doing("Looked at $seen items. $taking take up space.") }
-        val items = found.filter { it.owned && !it.live }
-        state = state.copy(found = items, moved = earlierCopies(items), skipped = emptySet())
+        val items = found.filter { !it.live }
+        state = state.copy(found = items, moved = earlierCopies(items), skipped = emptyMap(), advice = workspace.advice())
         null
     }
 
@@ -261,6 +279,7 @@ class AppModel(
             web!!.details(key)?.let { web!!.trash(listOf(it.dedupKey)) }
         } finally {
             state = state.copy(check = answer)
+            checked = TimeSource.Monotonic.markNow()
         }
         if (answer == FreeCheck.Unknown) throw SiteException("Google didn't say whether the test picture takes up space. Try again later.")
     }
@@ -276,7 +295,7 @@ class AppModel(
     }
 
     private suspend fun requireFree() {
-        if (state.check != FreeCheck.Free) {
+        if (state.check != FreeCheck.Free || checked?.let { it.elapsedNow() < 10.minutes } != true) { // Google could end it any day
             doing("Checking that uploads are free...")
             checkFreeNow()
         }
@@ -287,7 +306,20 @@ class AppModel(
     fun upload(files: List<PickedFile>) = work("Checking that uploads are free...") { uploadAll(files) }
 
     /** Lists the phone's folders, so the user can choose what to back up. */
-    fun chooseFolders() = work("Looking at your folders...") { state = state.copy(folders = library.folders()); null }
+    fun chooseFolders(once: Boolean = false) = work("Looking at your folders...") { state = state.copy(folders = library.folders(), once = once); null }
+
+    /** Uploads everything in some folders, without turning on automatic backup. Google skips what it already has. */
+    fun uploadFolders(folders: List<BackupFolder>): Job? {
+        state = state.copy(folders = null)
+        return work("Looking at your folders...") {
+            uploadAll(library.newFiles(BackupSettings(state.email!!, folders.associate { it.id to it.label }), all = true))
+        }
+    }
+
+    fun setOptions(options: Options) {
+        store.options = options
+        state = state.copy(options = options)
+    }
 
     fun closeFolders() { state = state.copy(folders = null) }
 
@@ -340,26 +372,26 @@ class AppModel(
     }
 
     private suspend fun uploadAll(files: List<PickedFile>): Status.Done {
+        if (files.isEmpty()) return Status.Done("There are no photos or videos there.", "Nothing to upload")
         requireFree()
         val uploader = PhotosUploader(http, account!!)
         val tracker = Tracker(files.map { it.name to it.size })
         val new = mutableMapOf<String, Pair<Tracker.Row, Long>>() // by media key, with the uploaded size
         val email = account!!.email
         val before = mutableMapOf<String, Tracker.Row>() // by media key: Google already had these
+        val online = Connection(workspace.onWifi(), uploader::reach)
         track(tracker, "Uploading") {
-            files.zip(tracker.rows).forEach { (file, row) ->
-                orSkip(row) {
-                    row.step = Step.Reading
-                    val media = file.read {}
-                    row.size = media.size
-                    row.step = Step.Uploading
-                    val result = uploader.upload(media) { row.bytes = it }
+            coroutineScope {
+                var sending = true
+                launch { confirmFree(new, online) { sending } }
+                atOnce(files.zip(tracker.rows), { it.first.size }) { (file, row) ->
+                    val (media, result) = send(file, row, uploader, online) ?: return@atOnce
                     row.step = if (result.alreadyThere) Step.AlreadyThere else Step.Checking
                     if (result.alreadyThere) before[result.mediaKey] = row else new[result.mediaKey] = row to media.size
                     file.id?.let { library.markDone(email, it) }
                 }
+                sending = false
             }
-            confirmFree(new)
             if (before.isNotEmpty()) { // Google also recognizes files that are in Trash
                 val present = web!!.info(before.keys.toList())
                 before.forEach { (key, row) -> if (key !in present) row.step = Step.InTrash }
@@ -380,77 +412,19 @@ class AppModel(
         ).joinToString(" "), if (saved.isNotEmpty()) "You saved ${sizeText(saved.sumOf { it.second })}" else "Done")
     }
 
-    /** Asks Google about all new uploads together. Stops everything if one takes up space. */
-    private suspend fun confirmFree(new: Map<String, Pair<Tracker.Row, Long>>) {
-        repeat(10) {
-            val waiting = new.filterValues { it.first.step == Step.Checking }
-            if (waiting.isEmpty()) return
-            web!!.info(waiting.keys.toList()).forEach { (key, info) ->
-                val (row, size) = waiting[key] ?: return@forEach
-                if (info.takesUpSpace == true) {
-                    state = state.copy(check = FreeCheck.NotFree)
-                    throw UploadException("Google counted ${row.name} towards your storage. Uploading is paused.")
-                }
-                if (info.takesUpSpace == false && info.original && info.size == size) row.step = Step.Done
-            }
-            if (waiting.values.any { it.first.step == Step.Checking }) delay(3000)
-        }
-    }
-
-    /** Re-uploads everything that was found for free, one item at a time. Nothing is trashed until [trashOld]. */
-    fun moveAll() = work("Checking that uploads are free...") {
-        requireFree()
-        val items = state.left
-        if (items.isEmpty()) return@work Status.Done("Nothing left that can be copied.")
-        val uploader = PhotosUploader(http, account!!)
-        val tracker = Tracker(items.map { it.name to it.size }, passes = 2)
-        val wifi = workspace.onWifi() // then never go on with mobile data
-        var tooBig = 0
-        var inARow = 0
-        try {
-            track(tracker, "Copying") {
-                for ((item, row) in items.zip(tracker.rows)) {
-                    requireFree() // asks Google again only after a copy that didn't turn out free
-                    if (item.size > (workspace.freeBytes() - 1_000_000_000) / 2) { // a zipped original needs its size twice
-                        row.step = Step.Failed
-                        tooBig++
-                        continue
-                    }
-                    if (wifi && !workspace.onWifi()) waitForInternet(true, item)
-                    val moved = moveOrSkip(item, uploader, row, wifi)
-                    workspace.clear()
-                    if (moved != null) {
-                        row.step = Step.Done
-                        store.addCopy(account!!.email, Copied(item.mediaKey, moved.newKey, moved.shared))
-                        state = state.copy(moved = state.moved + moved)
-                        inARow = 0
-                    } else {
-                        row.step = Step.Failed
-                        state = state.copy(skipped = state.skipped + item.mediaKey)
-                        if (++inARow == 20) throw UploadException("20 files in a row couldn't be copied, so it stopped. They were left as they were. Try the rest later.")
-                    }
-                }
-            }
-        } finally {
-            workspace.clear()
-        }
-        val done = tracker.rows.count { it.step == Step.Done }
-        val failed = items.size - done - tooBig
-        Status.Done(listOfNotNull(
-            "${count(done)} copied for free." + if (done > 0) " Next, review them." else "",
-            "${count(failed)} couldn't be copied and stayed as they were.".takeIf { failed > 0 },
-            "${count(tooBig)} need more free space on this phone.".takeIf { tooBig > 0 },
-        ).joinToString(" "), if (done > 0) "Copies ready" else "Nothing copied")
-    }
-
-    /** Null if this item can't be copied. When the internet is the problem, waits for it and tries again. */
-    private suspend fun moveOrSkip(item: CloudItem, uploader: PhotosUploader, row: Tracker.Row, wifi: Boolean): Moved? {
+    /** Null if the file can't be uploaded. When the internet is the problem, waits for it and tries again. */
+    private suspend fun send(file: PickedFile, row: Tracker.Row, uploader: PhotosUploader, online: Connection): Pair<LocalMedia, UploadResult>? {
         var tries = 0
         while (true) {
-            row.earlier = 0
             row.bytes = 0
+            online.needWifi()
+            val before = online.waits
             val problem = try {
-                return move(item, uploader, row)
+                row.step = Step.Reading
+                val media = file.read {}
+                row.size = media.size
+                row.step = Step.Uploading
+                return media to uploader.upload(media) { row.bytes = it }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: SignInException) {
@@ -458,15 +432,265 @@ class AppModel(
             } catch (e: Exception) {
                 e
             }
-            workspace.clear()
-            if (!waitForInternet(wifi, item) && (problem is UploadException || ++tries == 2)) return null
+            if (!online.wait(before) && (problem is UploadException || ++tries == 2)) {
+                row.why = why(problem)
+                row.step = Step.Failed
+                return null
+            }
         }
     }
 
-    /** Returns whether it had to wait. Gives up after half an hour. */
-    private suspend fun waitForInternet(wifi: Boolean, item: CloudItem): Boolean {
-        suspend fun ready() = (!wifi || workspace.onWifi()) && try {
-            web!!.info(listOf(item.mediaKey))
+    /** Asks Google about new uploads together while more are [sending]. Stops everything as soon as one takes up space. */
+    private suspend fun confirmFree(new: Map<String, Pair<Tracker.Row, Long>>, online: Connection, sending: () -> Boolean) {
+        var last = 0 // tries after everything was sent
+        while (last < 10) {
+            val waiting = new.filterValues { it.first.step == Step.Checking }
+            if (waiting.isEmpty() && !sending()) return
+            if (!sending()) last++
+            if (waiting.isNotEmpty()) {
+                val before = online.waits
+                val info = try {
+                    web!!.info(waiting.keys.toList())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: SignInException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (online.wait(before)) last = 0
+                    emptyMap()
+                }
+                val charged = info.filterValues { it.takesUpSpace == true }
+                if (charged.isNotEmpty()) {
+                    state = state.copy(check = FreeCheck.NotFree)
+                    throw UploadException("Uploading stopped, because Google counted ${count(charged.size)} (${sizeText(charged.values.sumOf { it.size })}) towards your storage. " +
+                        "The first is ${waiting.getValue(charged.keys.first()).first.name}.")
+                }
+                info.forEach { (key, i) -> waiting[key]?.let { (row, size) -> if (i.takesUpSpace == false && i.original && i.size == size) row.step = Step.Done } }
+            }
+            delay(if (sending()) 2000 else 1500)
+        }
+    }
+
+    /** Re-uploads what was found for free, several items at once. Nothing is trashed until [trashOld]. */
+    fun moveAll() = work("Checking that uploads are free...") {
+        requireFree()
+        val items = state.next
+        if (items.isEmpty()) return@work Status.Done("Nothing left that can be copied.")
+        val tracker = Tracker(items.map { it.name to it.size }, passes = 2)
+        val run = Copying(PhotosUploader(http, account!!), Connection(workspace.onWifi()) { web!!.info(listOf(items.first().mediaKey)) })
+        try {
+            track(tracker, "Copying") {
+                try { coroutineScope {
+                    val checking = launch { run.check() }
+                    // A zipped original needs its size twice.
+                    fun fits(bytes: Long) = bytes <= (workspace.freeBytes() - 1_000_000_000) / 2
+                    atOnce(items.zip(tracker.rows), { it.first.size }, ::fits) { (item, row) ->
+                        if (fits(item.size)) run.copy(item, row)
+                        else { row.step = Step.Failed; row.why = "needs more free space on this phone"; run.tooBig++ }
+                    }
+                    run.uploaded.close()
+                    checking.join()
+                } } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    run.trashCharged()
+                    throw e
+                }
+            }
+        } finally {
+            workspace.clearAll()
+        }
+        val done = tracker.rows.count { it.step == Step.Done }
+        val failed = items.size - done - run.tooBig
+        Status.Done(listOfNotNull(
+            "${count(done)} copied for free." + if (done > 0) " Next, review them." else "",
+            "${count(failed)} couldn't be copied and stayed as they were.".takeIf { failed > 0 },
+            "${count(run.tooBig)} need more free space on this phone.".takeIf { run.tooBig > 0 },
+        ).joinToString(" "), if (done > 0) "Copies ready" else "Nothing copied")
+    }
+
+    /**
+     * Runs [block] for several items at once, as many as the user chose. Up to about 500 MB together, so big
+     * videos go one at a time. [fits]: whether the phone has room for this many bytes.
+     */
+    private suspend fun <T> atOnce(items: List<T>, size: (T) -> Long, fits: (Long) -> Boolean = { true }, block: suspend (T) -> Unit) = coroutineScope {
+        val rest = items.iterator()
+        val turn = Mutex()
+        var active = 0L
+        val advice = workspace.advice() // the internet may have changed since the last look
+        state = state.copy(advice = advice)
+        repeat(minOf(state.options.atOnce ?: advice.atOnce, items.size)) {
+            launch {
+                while (true) {
+                    val item = turn.withLock {
+                        if (!rest.hasNext()) return@launch
+                        rest.next().also {
+                            while (active > 0 && (active + size(it) > 500_000_000 || !fits(active + size(it)))) delay(200)
+                            active += size(it)
+                        }
+                    }
+                    try { block(item) } finally { active -= size(item) }
+                }
+            }
+        }
+    }
+
+    /** One run of [moveAll]: files are copied side by side, and Google is asked about the new copies in groups. */
+    private inner class Copying(private val uploader: PhotosUploader, private val online: Connection) {
+        inner class New(val item: CloudItem, val row: Tracker.Row, val key: String, val size: Long, val alreadyThere: Boolean) { var asked = 0 }
+        val uploaded = Channel<New>(Channel.UNLIMITED)
+        private val unchecked = mutableSetOf<String>() // copies made just now that nobody has looked at yet
+        var tooBig = 0
+        private var inARow = 0
+
+        /** Downloads and uploads one item. When the internet is the problem, waits for it and tries again. */
+        suspend fun copy(item: CloudItem, row: Tracker.Row) {
+            var tries = 0
+            while (true) {
+                row.earlier = 0
+                row.bytes = 0
+                online.needWifi()
+                val before = online.waits
+                val problem = try {
+                    row.step = Step.Preparing
+                    val url = web!!.originalUrl(item.mediaKey) // Google zips videos first, which can take a minute
+                    row.step = Step.Downloading
+                    val media = workspace.fetch(url, item) { row.bytes = it }
+                    row.earlier = item.size
+                    row.bytes = 0
+                    row.step = Step.Uploading
+                    val new = uploader.upload(media) { row.bytes = it }
+                    row.step = Step.Checking
+                    if (new.mediaKey == item.mediaKey) skip(item, row, "Google sees the copy as the same file")
+                    else {
+                        if (!new.alreadyThere) unchecked += new.mediaKey
+                        uploaded.send(New(item, row, new.mediaKey, media.size, new.alreadyThere))
+                    }
+                    return
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: SignInException) {
+                    throw e
+                } catch (e: Exception) {
+                    e
+                } finally {
+                    workspace.clear(item)
+                }
+                if (!online.wait(before) && (problem is UploadException || ++tries == 2)) return skip(item, row, why(problem))
+            }
+        }
+
+        private fun skip(item: CloudItem, row: Tracker.Row, why: String) {
+            row.why = why
+            row.step = Step.Failed
+            state = state.copy(skipped = state.skipped + (item.mediaKey to why))
+            if (++inARow == 20) throw UploadException("20 files in a row couldn't be copied, so it stopped. They were left as they were. Try the rest later.")
+        }
+
+        /** Only copies that Google confirms are complete, original quality, free and on the right day count as done. */
+        suspend fun check() {
+            val waiting = mutableListOf<New>()
+            while (true) {
+                if (waiting.isEmpty()) waiting += uploaded.receiveCatching().getOrNull() ?: return
+                delay(1000) // so more can join
+                while (true) waiting += uploaded.tryReceive().getOrNull() ?: break
+                val before = online.waits
+                var old = emptyMap<String, Belongings>()
+                val info = try {
+                    val answer = web!!.info(waiting.map { it.key })
+                    old = web!!.belongings(waiting.filter { it.good(answer) == true }.map { it.item.mediaKey })
+                    answer
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: SignInException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (!online.wait(before)) waiting.forEach { it.asked++ }
+                    emptyMap<String, ItemInfo>()
+                }
+                for (new in waiting.toList()) {
+                    val good = new.good(info)
+                    if (good == null && info.isEmpty() && new.asked < 15) continue
+                    if (good == null && ++new.asked < 15) continue
+                    waiting -= new
+                    unchecked -= new.key
+                    if (good == true) keep(new, old[new.item.mediaKey]) else drop(new, info[new.key])
+                }
+                if (waiting.isNotEmpty()) delay(1500)
+            }
+        }
+
+        /** When copying stops early, new copies that turned out to use storage don't stay behind. */
+        suspend fun trashCharged() {
+            if (unchecked.isEmpty()) return
+            try {
+                val charged = web!!.info(unchecked.toList()).filterValues { it.takesUpSpace == true }.keys
+                if (charged.isNotEmpty()) web!!.trash(web!!.belongings(charged.toList()).values.map { it.dedupKey })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {} // the reason it stopped matters more
+        }
+
+        /** Null while Google hasn't decided. */
+        private fun New.good(info: Map<String, ItemInfo>): Boolean? {
+            val i = info[key] ?: return null
+            if (i.takesUpSpace == null || i.size != size) return null
+            // The date can differ if it was fixed in Google Photos; the copy would lose that.
+            return !i.takesUpSpace && i.original && abs(i.takenMillis - item.takenMillis) < 120_000
+        }
+
+        private fun keep(new: New, old: Belongings?) {
+            val moved = Moved(new.item, new.key, old?.albums.orEmpty().any { it.shared })
+            store.addCopy(account!!.email, Copied(new.item.mediaKey, new.key, moved.shared))
+            state = state.copy(moved = state.moved + moved)
+            new.row.step = Step.Done
+            inARow = 0
+        }
+
+        private suspend fun drop(new: New, info: ItemInfo?) {
+            val free = info?.takesUpSpace == false && info.original
+            if (!new.alreadyThere) web!!.details(new.key)?.let { web!!.trash(listOf(it.dedupKey)) } // the bad copy made just now, not the original
+            skip(new.item, new.row, if (free) "its date was changed in Google Photos" else "Google didn't confirm the copy is free")
+            if (!free) {
+                state = state.copy(check = FreeCheck.Unknown)
+                requireFree() // stops everything if uploads aren't free any more
+            }
+        }
+    }
+
+    /**
+     * What long work does when the internet goes away: everyone waits together, for up to half an hour.
+     * Work that started on Wi-Fi never goes on with mobile data. [ask] fails when Google can't be reached.
+     */
+    private inner class Connection(private val wifi: Boolean, private val ask: suspend () -> Unit) {
+        var waits = 0
+            private set
+        private val one = Mutex()
+
+        suspend fun needWifi() { if (wifi && !workspace.onWifi()) wait(waits) }
+
+        /** Call after a problem. Returns whether the internet was the reason, so trying again makes sense. */
+        suspend fun wait(before: Int): Boolean = one.withLock {
+            if (waits != before) return@withLock true
+            if (ready()) return@withLock false
+            fun missing() = if (wifi && !workspace.onWifi()) "Wi-Fi" else "internet"
+            try {
+                repeat(60) {
+                    waiting = if (missing() == "Wi-Fi") "Waiting for Wi-Fi..." else "Waiting for the internet..."
+                    delay(30_000)
+                    if (ready()) {
+                        waits++
+                        return@withLock true
+                    }
+                }
+            } finally {
+                waiting = null
+            }
+            throw UploadException("There was no ${missing()} for half an hour, so it stopped. Everything that finished is safe. Do the rest when you're back online.")
+        }
+
+        private suspend fun ready() = (!wifi || workspace.onWifi()) && try {
+            ask()
             true
         } catch (e: CancellationException) {
             throw e
@@ -475,32 +699,9 @@ class AppModel(
         } catch (_: Exception) {
             false
         }
-        if (ready()) return false
-        fun missing() = if (wifi && !workspace.onWifi()) "Wi-Fi" else "internet"
-        try {
-            repeat(60) {
-                waiting = if (missing() == "Wi-Fi") "Waiting for Wi-Fi..." else "Waiting for the internet..."
-                delay(30_000)
-                if (ready()) return true
-            }
-        } finally {
-            waiting = null
-        }
-        throw UploadException("There was no ${missing()} for half an hour, so copying stopped. Finished copies are safe. Copy the rest when you're back online.")
     }
 
-    /** One bad file doesn't stop the others, but a sign-in problem does. */
-    private suspend fun orSkip(row: Tracker.Row, block: suspend () -> Unit) {
-        try {
-            block()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: SignInException) {
-            throw e
-        } catch (_: Exception) {
-            row.step = Step.Failed
-        }
-    }
+    private fun why(e: Exception) = (e as? UploadException ?: e as? SiteException)?.message?.trimEnd('.')?.replaceFirstChar(Char::lowercase) ?: "it didn't work"
 
     /** Shows [tracker] on the progress card while [block] runs. */
     private suspend fun track(tracker: Tracker, verb: String, block: suspend () -> Unit) = coroutineScope {
@@ -508,37 +709,13 @@ class AppModel(
             while (true) {
                 val now = tracker.snapshot()
                 val text = waiting ?: if (now.files.none { it.step < Step.Checking }) "Checking that everything is free..."
-                    else if (now.files.any { it.step == Step.Preparing }) "Waiting for Google to prepare ${now.files.count { it.step >= Step.Checking } + 1} of ${now.files.size}"
+                    else if (now.files.filter { it.step in Step.Reading..Step.Uploading }.let { a -> a.isNotEmpty() && a.all { it.step == Step.Preparing } }) "Waiting for Google to prepare ${now.files.count { it.step >= Step.Checking } + 1} of ${now.files.size}"
                     else "$verb ${minOf(now.files.count { it.step >= Step.Checking } + 1, now.files.size)} of ${now.files.size}"
                 state = state.copy(status = Status.Working(text, now))
                 delay(300)
             }
         }
         try { block() } finally { ticker.cancel() }
-    }
-
-    /** Null if the new copy isn't exactly what it should be. */
-    private suspend fun move(item: CloudItem, uploader: PhotosUploader, row: Tracker.Row): Moved? {
-        row.step = Step.Preparing
-        val url = web!!.originalUrl(item.mediaKey) // Google zips videos first, which can take a minute
-        row.step = Step.Downloading
-        val media = workspace.fetch(url, item) { row.bytes = it }
-        row.earlier = item.size
-        row.bytes = 0
-        row.step = Step.Uploading
-        val new = uploader.upload(media) { row.bytes = it }
-        row.step = Step.Checking
-        if (new.mediaKey == item.mediaKey) return null
-        val details = web!!.details(new.mediaKey) ?: return null
-        val sameDate = abs(details.takenMillis - item.takenMillis) < 120_000 // or a date fixed in Google Photos would be lost
-        val free = isFree(new.mediaKey, media.size) == true
-        if (!free) state = state.copy(check = FreeCheck.Unknown)
-        if (free && sameDate) {
-            val shared = web!!.belongings(listOf(item.mediaKey))[item.mediaKey]?.albums.orEmpty().any { it.shared }
-            return Moved(item, new.mediaKey, shared)
-        }
-        if (!new.alreadyThere) web!!.trash(listOf(details.dedupKey)) // the bad copy made just now, not the original
-        return null
     }
 
     /** Puts new copies in the old ones' albums and favorites. Returns the items Google confirms this worked for. */

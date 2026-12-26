@@ -8,7 +8,7 @@ enum class Step(val text: String) {
     Done("Free copy saved"), AlreadyThere("Already in Google Photos"), InTrash("In your Google Photos Trash"), Failed("Skipped"),
 }
 
-data class FileProgress(val name: String, val size: Long, val handled: Long, val step: Step)
+data class FileProgress(val name: String, val size: Long, val handled: Long, val step: Step, val why: String? = null)
 
 /** A snapshot of an upload or move, for the progress card. Speed is bytes a second. */
 data class Transfer(val files: List<FileProgress>, val handled: Long, val total: Long, val speed: Long, val seconds: Long) {
@@ -25,6 +25,7 @@ class Tracker(files: List<Pair<String, Long>>, private val passes: Int = 1) {
         @Volatile var step = Step.Waiting
         @Volatile var bytes = 0L // changed from network threads
         var earlier = 0L         // bytes of the passes before this one
+        var why: String? = null  // it was skipped
     }
 
     val rows = files.map { (name, size) -> Row(name, size) }
@@ -34,7 +35,7 @@ class Tracker(files: List<Pair<String, Long>>, private val passes: Int = 1) {
     fun snapshot(now: Long = start.elapsedNow().inWholeMilliseconds): Transfer {
         val files = rows.map { r ->
             val whole = r.size * passes
-            FileProgress(r.name, r.size, if (r.step >= Step.Checking) whole else (r.earlier + r.bytes).coerceAtMost(whole), r.step)
+            FileProgress(r.name, r.size, if (r.step >= Step.Checking) whole else (r.earlier + r.bytes).coerceAtMost(whole), r.step, r.why)
         }
         // Files that were skipped or already there didn't really move, so they don't count as speed.
         val moved = rows.sumOf { it.earlier + it.bytes }

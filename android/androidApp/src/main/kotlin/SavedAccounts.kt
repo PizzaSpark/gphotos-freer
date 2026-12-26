@@ -47,6 +47,9 @@ class SavedAccounts(private val context: Context) : AccountStore {
     override fun saveCopies(email: String, copies: List<Copied>) = copiesFile(email).writeText(copies.joinToString("", transform = ::line))
     private fun line(copy: Copied) = "${copy.oldKey} ${copy.newKey} ${copy.shared}\n"
     private fun copiesFile(email: String) = File(context.filesDir, "copies-" + Uri.encode(email))
+    override var options: Options
+        get() = Options.read(prefs.getString("options", null))
+        set(value) = prefs.edit().putString("options", value.save()).apply()
     override var last: String?
         get() = prefs.getString("last", null)
         set(value) = prefs.edit().putString("last", value).apply()

@@ -3,7 +3,7 @@
 Backs up photos from your phone to Google Photos without using storage, with no ReVanced app needed.
 You keep using the normal Google Photos app to look at your photos (turn its own backup off).
 
-**Last tested and working: December 25, 2026.** An old date doesn't mean it stopped working, only that
+**Last tested and working: December 26, 2026.** An old date doesn't mean it stopped working, only that
 nobody has written down a newer test. The app checks by itself before it uploads.
 
 > [!WARNING]
@@ -13,18 +13,21 @@ nobody has written down a newer test. The app checks by itself before it uploads
 **Early test version.** What it does:
 
 - Backs up the folders you choose by itself, every few hours on Wi-Fi. Each Google account has its own folders. Turn off backup in Google Photos first.
-- Uploads photos and videos you pick, also while the app is closed.
-- Checks that uploads are still free before it uploads, and shows how full your storage is.
-- Swaps old items that use storage for free copies, all in one go. If Wi-Fi drops, it waits for it. You review the copies
-  before anything goes to Trash. Tested with 300 pictures and with a 2.2 GB video, but not with thousands of items.
+- Uploads photos and videos you pick, or whole folders once, also while the app is closed.
+- Checks that uploads are still free before and while it uploads, and shows how full your storage is.
+- Uploads and copies several files at once. It recommends a number; you can change it in Settings (tap your profile picture).
+- Swaps old items that use storage for free copies, all in one go, or only photos, only videos, or up to 1, 5 or 10 GB. You
+  review the copies before anything goes to Trash. Tested with 2,000 small pictures and with a 2.2 GB video.
+- If Wi-Fi drops, it waits up to half an hour and carries on.
 - Switches between Google accounts.
 
 It needs access to all your photos: without it, Android removes the place, date and name from what's uploaded.
 If the phone shows battery options, pick **No restrictions**, or automatic backup may stop.
 
 Items moved this way keep their albums and favorites, but not their place in shared albums: the app doesn't add to
-those, because the other people would see it. Edits, comments, captions and places added in Google Photos can be lost too. Live Photos, HEIC motion photos, unusual file types, and items
-whose date was changed are left as they are.
+those, because the other people would see it. Edits, comments, captions and places added in Google Photos can be lost too. Live Photos, unusual file types, and items
+whose date was changed are left as they are. RAW photos, HEIC motion photos and items from shared albums are new
+and not tried on real ones yet; each copy is still checked before you can trash the old one.
 
 ## Install
 

@@ -94,8 +94,8 @@ internal fun TransferScreen(title: String, transfer: Transfer, onStop: () -> Uni
                 Stat("Files finished", "${transfer.finished} of ${transfer.files.size}")
                 Stat("Time so far", "${transfer.seconds / 60}:${(transfer.seconds % 60).toString().padStart(2, '0')}")
                 HorizontalDivider()
-                // What's active first, then what's next, then what's finished.
-                val order = transfer.files.sortedBy { if (it.step == Step.Waiting) 1 else if (it.step < Step.Done) 0 else 2 }
+                // What's active first, then what was skipped, what's next, and what's finished.
+                val order = transfer.files.sortedBy { if (it.step == Step.Waiting) 2 else if (it.step < Step.Done) 0 else if (it.step == Step.Failed) 1 else 3 }
                 order.take(30).forEach { FileRow(it, transfer.total / transfer.files.sumOf { f -> f.size }.coerceAtLeast(1)) }
                 if (order.size > 30) Text("and ${order.size - 30} more", color = colors.onSurfaceVariant)
             }
@@ -125,7 +125,7 @@ private fun FileRow(file: FileProgress, passes: Long) = Column(Modifier.padding(
         Text(file.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(sizeText(file.size), color = quiet)
     }
-    Text(file.step.text, style = MaterialTheme.typography.bodySmall, color = quiet)
+    Text(file.why?.let { "${file.step.text}: $it" } ?: file.step.text, style = MaterialTheme.typography.bodySmall, color = quiet)
     if (file.step == Step.Downloading || file.step == Step.Uploading) {
         LinearWavyProgressIndicator({ (file.handled.toFloat() / (file.size * passes).coerceAtLeast(1)).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
     }

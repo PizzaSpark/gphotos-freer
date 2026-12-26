@@ -98,8 +98,11 @@ class Actions(
     val checkFree: () -> Unit = {},
     val scan: () -> Unit = {},
     val move: () -> Unit = {},
+    val setOptions: (Options) -> Unit = {},
     val trash: (List<Moved>) -> Unit = {},
     val chooseFolders: () -> Unit = {},
+    val pickFolders: () -> Unit = {},
+    val uploadFolders: (List<BackupFolder>) -> Unit = {},
     val closeFolders: () -> Unit = {},
     val cover: suspend (String) -> ImageBitmap? = { null },
     val saveBackup: (List<BackupFolder>) -> Unit = {},
@@ -111,7 +114,7 @@ class Actions(
     val preview: suspend (mediaKey: String, large: Boolean) -> ImageBitmap? = { _, _ -> null },
 )
 
-enum class Screen { Home, AddAccount, Space, Review }
+enum class Screen { Home, AddAccount, Space, Review, Settings }
 
 /** Everything but Google's own sign-in page. Folders being chosen or files moving take over the screen. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -135,6 +138,7 @@ fun App(state: HomeState, actions: Actions, screen: Screen = Screen.Home, detail
             state.folders != null -> FolderPicker(state, state.folders, actions)
             screen == Screen.Space -> SpaceScreen(state, actions, onScreen)
             screen == Screen.Review -> ReviewScreen(state, actions, onScreen)
+            screen == Screen.Settings -> SettingsScreen(state, actions, onScreen)
             else -> Column(
                 Modifier.widthIn(max = 560.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),

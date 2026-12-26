@@ -53,13 +53,20 @@ private val PhotosYellow = Color(0xFFFBBC04)
 
 @Composable
 internal fun ColumnScope.Home(state: HomeState, email: String, actions: Actions, onScreen: (Screen) -> Unit) {
-    AccountRow(state, email, actions) { onScreen(Screen.AddAccount) }
+    AccountRow(state, email, actions, { onScreen(Screen.Settings) }) { onScreen(Screen.AddAccount) }
     StatusCard(state.status, actions)
     state.update?.let { UpdateCard(it, actions.getUpdate) }
     if (state.batteryLimited && state.backup != null) BatteryCard(actions.openBattery)
     BackupCard(state, actions)
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), Arrangement.spacedBy(12.dp)) {
-        Tile(Glyph.Plus, "Upload", "Pick photos and videos yourself", !state.busy, Modifier.weight(1f), actions.pick)
+        Box(Modifier.weight(1f)) {
+            var open by remember { mutableStateOf(false) }
+            Tile(Glyph.Plus, "Upload", "Photos, videos or whole folders", !state.busy, Modifier.fillMaxWidth()) { open = true }
+            DropdownMenu(open, { open = false }, shape = RoundedCornerShape(20.dp)) {
+                DropdownMenuItem({ Text("Pick photos and videos") }, { open = false; actions.pick() })
+                DropdownMenuItem({ Text("Upload whole folders") }, { open = false; actions.pickFolders() })
+            }
+        }
         val photos = state.storage?.photos
         Tile(Glyph.Swap, "Free up space", when {
             state.moved.isNotEmpty() -> "${itemCount(state.moved.size)} to review"
@@ -73,7 +80,7 @@ internal fun ColumnScope.Home(state: HomeState, email: String, actions: Actions,
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun AccountRow(state: HomeState, email: String, actions: Actions, onAdd: () -> Unit) {
+private fun AccountRow(state: HomeState, email: String, actions: Actions, onSettings: () -> Unit, onAdd: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().clip(CircleShape).clickable(enabled = !state.busy, onClickLabel = "Switch account") { open = true }.padding(start = 8.dp, top = 4.dp, end = 4.dp, bottom = 4.dp),
@@ -91,6 +98,7 @@ private fun AccountRow(state: HomeState, email: String, actions: Actions, onAdd:
                 }
                 DropdownMenuItem({ Text("Add another account") }, { open = false; onAdd() })
                 HorizontalDivider()
+                DropdownMenuItem({ Text("Settings") }, { open = false; onSettings() })
                 DropdownMenuItem({ Text("Sign out of this account") }, { open = false; actions.signOut() })
             }
         }

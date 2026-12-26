@@ -17,6 +17,16 @@ fun placeOf(path: String): String {
     return (listOfNotNull("SD card".takeIf { onCard }) + above).joinToString("/").ifEmpty { "Phone storage" }
 }
 
+private val DATE_IN_NAME = Regex("""(?<!\d)((?:19|20)\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])(?:[-_ T.]?([01]\d|2[0-3])[-_.:]?([0-5]\d)[-_.:]?([0-5]\d))?(?!\d)""")
+private val MILLIS_IN_NAME = Regex("""(?:FB_IMG|received|IMG)_(1[3-9]\d{11})(?!\d)""")
+
+/** When a file was made, from a name like IMG_20250107_154557.jpg or FB_IMG_1735052659874.jpg. [local] turns year..second into epoch seconds, or null for a day that doesn't exist. */
+fun dateFromName(name: String, local: (List<Int>) -> Long?): Long? {
+    MILLIS_IN_NAME.find(name)?.let { return it.groupValues[1].toLong() / 1000 }
+    val parts = DATE_IN_NAME.find(name)?.groupValues?.drop(1) ?: return null
+    return local(parts.map { it.toIntOrNull() ?: 0 })
+}
+
 /** Keeps the place only for folders that share a name. */
 fun List<BackupFolder>.tellApart(): List<BackupFolder> {
     val shared = groupingBy { it.name.lowercase() }.eachCount()
@@ -35,8 +45,8 @@ interface PhoneLibrary {
     /** The newest picture in a folder. */
     suspend fun cover(folder: String): ImageBitmap?
 
-    /** Files in the chosen folders that weren't backed up to this account yet, oldest first. */
-    suspend fun newFiles(settings: BackupSettings): List<PickedFile>
+    /** Files in the chosen folders that weren't backed up to this account yet, or [all] of them, oldest first. */
+    suspend fun newFiles(settings: BackupSettings, all: Boolean = false): List<PickedFile>
     fun markDone(email: String, id: String)
     fun timeNow(): String
 }

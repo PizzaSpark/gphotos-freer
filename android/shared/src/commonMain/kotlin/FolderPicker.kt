@@ -41,7 +41,8 @@ import androidx.compose.ui.unit.dp
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun FolderPicker(state: HomeState, folders: List<BackupFolder>, actions: Actions) {
-    val before = state.backup?.folders?.keys.orEmpty()
+    val once = state.once
+    val before = if (once) emptySet() else state.backup?.folders?.keys.orEmpty()
     var chosen by remember { mutableStateOf(before) }
     val others = state.backups.filter { it.email != state.email }
     val colors = MaterialTheme.colorScheme
@@ -55,11 +56,11 @@ internal fun FolderPicker(state: HomeState, folders: List<BackupFolder>, actions
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(Modifier.padding(bottom = 8.dp), Arrangement.spacedBy(12.dp)) {
                     BackButton(actions.closeFolders)
-                    Heading("Choose folders", if (folders.isEmpty()) "There are no photos or videos on this phone yet." else "New photos and videos in them back up to ${state.email} by themselves.")
+                    Heading(if (once) "Upload folders" else "Choose folders", if (folders.isEmpty()) "There are no photos or videos on this phone yet." else if (once) "Everything in them uploads to ${state.email} once. What's already there is skipped." else "New photos and videos in them back up to ${state.email} by themselves.")
                 }
             }
             items(shown, key = { it.id }) { folder ->
-                Tile(folder, folder.id in chosen, others.filter { folder.id in it.folders }.map { it.email }, actions.cover) { on ->
+                Tile(folder, folder.id in chosen, others.filter { !once && folder.id in it.folders }.map { it.email }, actions.cover) { on ->
                     chosen = if (on) chosen + folder.id else chosen - folder.id
                 }
             }
@@ -70,7 +71,7 @@ internal fun FolderPicker(state: HomeState, folders: List<BackupFolder>, actions
                 else "${if (picked.size == 1) "1 folder" else "${picked.size} folders"}, ${itemCount(picked.sumOf { it.count })}, ${sizeText(picked.sumOf { it.bytes })}",
                 style = MaterialTheme.typography.titleMediumEmphasized,
             )
-            BigButton(if (before.isEmpty()) "Turn on backup" else "Save", picked.isNotEmpty() && chosen != before) { actions.saveBackup(picked) }
+            BigButton(if (once) "Upload" else if (before.isEmpty()) "Turn on backup" else "Save", picked.isNotEmpty() && chosen != before) { if (once) actions.uploadFolders(picked) else actions.saveBackup(picked) }
             if (before.isNotEmpty()) TextButton({ actions.saveBackup(emptyList()) }, ButtonDefaults.shapes(), Modifier.fillMaxWidth()) { Text("Turn off backup") }
         }
     }

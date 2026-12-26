@@ -1,7 +1,10 @@
 package com.seanti.gphotosfreer
 
-/** Bytes to add at [position], so Google sees a new file instead of skipping a duplicate. */
-class Marker(val position: Long, val bytes: ByteArray)
+/**
+ * Bytes to add at [position], so Google sees a new file instead of skipping a duplicate.
+ * [head] replaces the first bytes of the file, for formats that write their own length there.
+ */
+class Marker(val position: Long, val bytes: ByteArray, val head: ByteArray = ByteArray(0))
 
 private const val NOTE = "photos-freer"
 
@@ -15,6 +18,12 @@ fun markerFor(size: Long, read: (offset: Long, count: Int) -> ByteArray): Marker
     return when {
         start.u16(0) == 0xFFD8 -> jpeg(read)
         start.u32(0) == 0x89504E47L -> Marker(33, pngChunk("tEXt", "Comment\u0000$NOTE".encodeToByteArray())) // after the header chunk
+        // A comment right before the end mark.
+        start.type(0) == "GIF8" && read(size - 1, 1).contentEquals(byteArrayOf(0x3B)) ->
+            Marker(size - 1, byteArrayOf(0x21, 0xFE.toByte(), NOTE.length.toByte()) + NOTE.encodeToByteArray() + 0)
+        start.type(0) == "RIFF" && start.type(8) == "WEBP" -> webp(size, start)
+        // TIFF, and the RAW photos built on it (DNG, CR2, NEF, ARW): everything is found by position, so more at the end is ignored.
+        start.u32(0) == 0x49492A00L || start.u32(0) == 0x4D4D002AL -> Marker(size, NOTE.encodeToByteArray())
         start.type(4) in setOf("ftyp", "moov", "mdat", "wide", "free", "skip") -> boxes(size, read)
         else -> null
     }
@@ -40,7 +49,8 @@ private fun boxes(size: Long, read: (Long, Int) -> ByteArray): Marker? {
     while (at < size) {
         val head = read(at, 16)
         if (head.size < 8) return null
-        if (head.type(4) == "mpvd") return null // a motion photo finds its video by counting from the end
+        // A motion photo finds its video by counting from the end, so the note goes before the video.
+        if (head.type(4) == "mpvd") return Marker(at, freeBox())
         val length = when (val short = head.u32(0)) {
             0L -> return null // this box runs to the end of the file, so nothing can follow it
             1L -> if (head.size < 16) return null else (head.u32(8) shl 32) or head.u32(12)
@@ -50,8 +60,18 @@ private fun boxes(size: Long, read: (Long, Int) -> ByteArray): Marker? {
         at += length
     }
     if (at != size) return null
-    val text = NOTE.encodeToByteArray()
-    return Marker(size, byteArrayOf(0, 0, 0, (text.size + 8).toByte()) + "free".encodeToByteArray() + text)
+    return Marker(size, freeBox())
+}
+
+private fun freeBox() = byteArrayOf(0, 0, 0, (NOTE.length + 8).toByte()) + "free".encodeToByteArray() + NOTE.encodeToByteArray()
+
+/** One more part at the end, which viewers skip because they don't know it. The file's own length has to include it. */
+private fun webp(size: Long, start: ByteArray): Marker? {
+    fun length(n: Long) = ByteArray(4) { (n shr (8 * it)).toByte() }
+    val inside = (0..3).fold(0L) { n, i -> n or ((start[4 + i].toLong() and 0xFF) shl (8 * i)) }
+    if (inside + 8 != size || inside % 2 != 0L) return null
+    val part = "NOTE".encodeToByteArray() + length(NOTE.length.toLong()) + NOTE.encodeToByteArray() // an even length, as WebP wants
+    return Marker(size, part, start.copyOf(4) + length(inside + part.size))
 }
 
 private fun ByteArray.u16(at: Int) = ((this[at].toInt() and 0xFF) shl 8) or (this[at + 1].toInt() and 0xFF)

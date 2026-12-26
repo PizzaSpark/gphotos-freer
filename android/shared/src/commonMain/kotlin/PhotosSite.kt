@@ -2,7 +2,9 @@ package com.seanti.gphotosfreer
 
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -41,7 +43,7 @@ data class CloudItem(
 }
 
 /** [takesUpSpace] is null while Google hasn't worked it out yet. */
-data class ItemInfo(val name: String?, val size: Long, val takesUpSpace: Boolean?, val original: Boolean)
+data class ItemInfo(val name: String?, val size: Long, val takesUpSpace: Boolean?, val original: Boolean, val takenMillis: Long = 0)
 
 data class Details(val dedupKey: String, val takenMillis: Long)
 
@@ -57,12 +59,14 @@ data class Storage(val used: Long, val total: Long, val drive: Long, val gmail: 
 
 /** The photos.google.com website as one account. [helpers] is the PC tool's webapi.js. */
 class PhotosSite(private val page: WebPage, private val account: GoogleAccount, private val helpers: String) {
-    private val lock = Mutex()
+    private val opening = Mutex()
+    private val turns = Semaphore(TURNS)
+    private val leaving = Mutex()
     private var ready = false
     private var calls = 0
 
     /** Everything that takes up space. */
-    suspend fun scan(progress: (seen: Long, found: Long) -> Unit): List<CloudItem> = lock.withLock {
+    suspend fun scan(progress: (seen: Long, found: Long) -> Unit): List<CloudItem> = sharing {
         val answer = call("gpf.scan()") {
             val now = Json.parseToJsonElement(page.eval("window.__gpfProgress || null")) as? JsonObject
             if (now != null) progress(now.long("items"), now.long("found"))
@@ -75,17 +79,17 @@ class PhotosSite(private val page: WebPage, private val account: GoogleAccount, 
         }
     }
 
-    suspend fun info(mediaKeys: List<String>): Map<String, ItemInfo> = lock.withLock {
+    suspend fun info(mediaKeys: List<String>): Map<String, ItemInfo> = sharing {
         val answer = call("gpf.spaceInfo(${JsonArray(mediaKeys.map(::JsonPrimitive))})") as? JsonObject ?: throw changed()
         answer.mapValues { (_, it) ->
             it as JsonObject
             ItemInfo(it.text("name"), it.long("size"), (it["takesUpSpace"] as? JsonPrimitive)?.booleanOrNull,
-                (it["original"] as? JsonPrimitive)?.booleanOrNull == true)
+                (it["original"] as? JsonPrimitive)?.booleanOrNull == true, it.long("taken"))
         }
     }
 
     /** Items that couldn't be read are left out. */
-    suspend fun belongings(mediaKeys: List<String>): Map<String, Belongings> = lock.withLock {
+    suspend fun belongings(mediaKeys: List<String>): Map<String, Belongings> = sharing {
         val answer = call("gpf.belongings(${JsonArray(mediaKeys.map(::JsonPrimitive))})") as? JsonObject ?: throw changed()
         answer.mapValues { (_, it) ->
             it as JsonObject
@@ -97,46 +101,46 @@ class PhotosSite(private val page: WebPage, private val account: GoogleAccount, 
     }
 
     /** Items that are already in the album stay in it once. */
-    suspend fun addToAlbum(album: String, mediaKeys: List<String>): Unit = lock.withLock {
+    suspend fun addToAlbum(album: String, mediaKeys: List<String>): Unit = sharing {
         call("gpf.addToAlbum(${JsonPrimitive(album)}, ${JsonArray(mediaKeys.map(::JsonPrimitive))})")
     }
 
-    suspend fun favorite(dedupKeys: List<String>): Unit = lock.withLock {
+    suspend fun favorite(dedupKeys: List<String>): Unit = sharing {
         call("gpf.favorite(${JsonArray(dedupKeys.map(::JsonPrimitive))})")
     }
 
     /** Moves items to Trash, where they can be restored for 60 days. */
-    suspend fun trash(dedupKeys: List<String>): Unit = lock.withLock {
+    suspend fun trash(dedupKeys: List<String>): Unit = sharing {
         call("gpf.trash(${JsonArray(dedupKeys.map(::JsonPrimitive))})")
     }
 
     /** The key for trashing an item, and when it was taken. */
-    suspend fun details(mediaKey: String): Details? = lock.withLock {
+    suspend fun details(mediaKey: String): Details? = sharing {
         val item = call("gpf.rpc('VrseUb', [${JsonPrimitive(mediaKey)}, null, null, null, null]).then(i => ({ key: i?.[0]?.[3], taken: i?.[0]?.[2] }))") as? JsonObject
         item?.text("key")?.let { Details(it, item.long("taken")) }
     }
 
     /** Where to get smaller pictures of an item: add "=w400-h400" for the size. Only works with the page's sign-in. */
-    suspend fun pictureOf(mediaKey: String): String? = lock.withLock {
+    suspend fun pictureOf(mediaKey: String): String? = sharing {
         (call("gpf.rpc('VrseUb', [${JsonPrimitive(mediaKey)}, null, null, null, null]).then(i => i?.[0]?.[1]?.[0])") as? JsonPrimitive)?.contentOrNull
     }
 
     /** Where to download the original file. */
-    suspend fun originalUrl(mediaKey: String): String = lock.withLock {
+    suspend fun originalUrl(mediaKey: String): String = sharing {
         val key = JsonPrimitive(mediaKey)
         (call("gpf.originalUrl($key).then(u => u || gpf.zipUrl([$key]).then(z => z?.url))") as? JsonPrimitive)?.contentOrNull
             ?: throw SiteException("Google didn't give a download link.")
     }
 
     /** How full the account is, from Google One's storage page. */
-    suspend fun storage(): Storage = lock.withLock {
+    suspend fun storage(): Storage = alone {
         connect()
         ready = false
         page.open("https://one.google.com/storage/management")
         repeat(40) {
             if (sameAccount(shownEmail())) {
                 val answer = Json.parseToJsonElement(page.eval(STORAGE_JS)) as? JsonObject
-                parseStorage(answer?.text("data"), answer?.text("text").orEmpty())?.let { return@withLock it }
+                parseStorage(answer?.text("data"), answer?.text("text").orEmpty())?.let { return@alone it }
             }
             delay(500)
         }
@@ -144,14 +148,27 @@ class PhotosSite(private val page: WebPage, private val account: GoogleAccount, 
     }
 
     /** The address of the account's profile picture, or null if it has none. */
-    suspend fun pictureUrl(): String? = lock.withLock {
+    suspend fun pictureUrl(): String? = sharing {
         connect()
         repeat(20) {
             val found = Json.parseToJsonElement(page.eval(PICTURE_JS)) as? JsonPrimitive
-            found?.contentOrNull?.let { return@withLock it.substringBeforeLast('=') + "=s160-c" }
+            found?.contentOrNull?.let { return@sharing it.substringBeforeLast('=') + "=s160-c" }
             delay(250)
         }
         null
+    }
+
+    private suspend fun <T> sharing(block: suspend () -> T): T = turns.withPermit { block() }
+
+    /** For opening another page: waits until every question is answered, and holds up new ones. */
+    private suspend fun <T> alone(block: suspend () -> T): T = leaving.withLock {
+        var held = 0
+        try {
+            repeat(TURNS) { turns.acquire(); held++ }
+            block()
+        } finally {
+            repeat(held) { turns.release() }
+        }
     }
 
     private suspend fun call(expression: String, whileWaiting: suspend () -> Unit = {}): JsonElement {
@@ -171,14 +188,13 @@ class PhotosSite(private val page: WebPage, private val account: GoogleAccount, 
                 error?.let { throw SiteException("Google Photos didn't answer ($it).") }
                 return answer["value"] ?: throw changed()
             }
-            ready = false
         }
         throw SiteException("Google Photos kept reloading. Try again.")
     }
 
     /** Opens Google Photos as this account. The hidden page is only ever signed in to one account. */
-    private suspend fun connect() {
-        if (ready && page.eval("typeof gpf === 'object'") == "true") return
+    private suspend fun connect() = opening.withLock {
+        if (ready && page.eval("typeof gpf === 'object'") == "true") return@withLock
         ready = false
         page.open(HOME)
         if (!sameAccount(waitForEmail())) {
@@ -207,6 +223,7 @@ class PhotosSite(private val page: WebPage, private val account: GoogleAccount, 
     private fun changed() = SiteException("Google Photos changed something, so the app needs an update.")
 
     private companion object {
+        const val TURNS = 32
         const val HOME = "https://photos.google.com/"
         const val PICTURE_JS = """[...document.querySelectorAll('img')].map(i => i.src)
             .find(s => /^https:\/\/lh3\.googleusercontent\.com\/(ogw|a)\//.test(s)) ?? null"""

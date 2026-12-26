@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -25,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -34,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,7 +56,9 @@ internal fun SpaceScreen(state: HomeState, actions: Actions, onScreen: (Screen) 
     val found = state.found
     val moved = state.moved
     val left = state.left
-    val rest = sizeText(left.sumOf { it.size })
+    val next = state.next
+    val rest = sizeText(next.sumOf { it.size })
+    val all = next.size == left.size
     val nothing = if (found != null) found.isEmpty() else state.storage?.photos == 0L
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 20.dp), Arrangement.spacedBy(20.dp)) {
         Box(Modifier.padding(top = 8.dp)) { BackButton { onScreen(Screen.Home) } }
@@ -80,6 +85,7 @@ internal fun SpaceScreen(state: HomeState, actions: Actions, onScreen: (Screen) 
                 done = found != null && left.isEmpty() && moved.isNotEmpty(), now = found != null && moved.isEmpty())
             StepRow(3, "Review", "Look at the free copies, then move the old ones to Trash. You can restore them for 60 days.", done = false, now = moved.isNotEmpty())
         }
+        if (found != null && (left.isNotEmpty() || state.skipped.isNotEmpty())) OptionsPanel(state, actions.setOptions)
         if (!nothing) Text("The free copies keep their date, quality, albums and favorites, but not edits or shared albums.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     }
     BottomBar {
@@ -87,11 +93,11 @@ internal fun SpaceScreen(state: HomeState, actions: Actions, onScreen: (Screen) 
             nothing || found == null -> BigButton(if (nothing) "Look anyway" else "Find what uses storage", !state.busy, actions.scan)
             moved.isNotEmpty() -> {
                 BigButton("Review ${itemCount(moved.size)}", !state.busy) { onScreen(Screen.Review) }
-                if (left.isNotEmpty()) TextButton(actions.move, ButtonDefaults.shapes(), Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Copy the rest first ($rest)") }
+                if (next.isNotEmpty()) TextButton(actions.move, ButtonDefaults.shapes(), Modifier.fillMaxWidth(), enabled = !state.busy) { Text(if (all) "Copy the rest first ($rest)" else "Copy $rest more first") }
                 else if (state.skipped.isNotEmpty()) TextButton(actions.scan, ButtonDefaults.shapes(), Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Look again") }
             }
             else -> {
-                BigButton("Copy $rest for free", !state.busy && left.isNotEmpty(), actions.move)
+                BigButton("Copy $rest for free", !state.busy && next.isNotEmpty(), actions.move)
                 TextButton(actions.scan, ButtonDefaults.shapes(), Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Look again") }
             }
         }
@@ -109,6 +115,44 @@ private fun StepRow(number: Int, title: String, text: String, done: Boolean, now
     Column(Modifier.weight(1f)) {
         Text(title, style = MaterialTheme.typography.titleMediumEmphasized)
         Text(text, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+    }
+}
+
+/** Closed at first: the choices already made suit most people. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun OptionsPanel(state: HomeState, onChange: (Options) -> Unit) {
+    val startOpen = LocalDetailsOpen.current
+    var open by rememberSaveable { mutableStateOf(startOpen) }
+    val options = state.options
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Panel {
+        Row(Modifier.fillMaxWidth().clickable(onClickLabel = if (open) "Close options" else "Open options") { open = !open }, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Options", style = MaterialTheme.typography.titleMediumEmphasized)
+                Text(listOfNotNull(options.what.text, options.limitGb?.let { "up to $it GB" }, "${options.atOnce ?: state.advice.atOnce} at once").joinToString(", "), style = MaterialTheme.typography.bodyMedium, color = quiet)
+            }
+            Draw(if (open) Glyph.Up else Glyph.Down, quiet)
+        }
+        if (open) {
+            Choices("What to copy", What.entries, options.what, { it.text }) { onChange(options.copy(what = it)) }
+            Choices("How much this time", Options.LIMITS, options.limitGb, { if (it == null) "Everything" else "$it GB" }) { onChange(options.copy(limitGb = it)) }
+            AtOnce(state, onChange)
+            if (state.skipped.isNotEmpty()) {
+                Text("Why some were skipped", style = MaterialTheme.typography.titleSmall)
+                state.skipped.values.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(5).forEach { (why, n) ->
+                    Text("$n: $why", style = MaterialTheme.typography.bodyMedium, color = quiet)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun <T> Choices(title: String, all: List<T>, chosen: T, text: (T) -> String, onPick: (T) -> Unit) = Column {
+    Text(title, style = MaterialTheme.typography.titleSmall)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        all.forEach { FilterChip(it == chosen, { onPick(it) }, { Text(text(it)) }) }
     }
 }
 

@@ -1,5 +1,6 @@
 package com.seanti.gphotosfreer
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
@@ -22,7 +23,7 @@ import java.security.MessageDigest
 import java.util.Collections
 import java.util.zip.ZipInputStream
 
-/** Keeps one original at a time in the app's own temporary folder. */
+/** Keeps the originals being copied in the app's own temporary folder, each in a folder of its own. */
 class PhoneWorkspace(private val context: Context) : Workspace {
     private val folder = File(context.cacheDir, "move")
 
@@ -31,8 +32,13 @@ class PhoneWorkspace(private val context: Context) : Workspace {
     override fun onWifi() = context.getSystemService(ConnectivityManager::class.java)
         .run { getNetworkCapabilities(activeNetwork) }?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
 
+    override fun advice(): Advice {
+        val network = context.getSystemService(ConnectivityManager::class.java).run { getNetworkCapabilities(activeNetwork) }
+        return advise(context.getSystemService(ActivityManager::class.java).isLowRamDevice, onWifi(), network?.linkUpstreamBandwidthKbps)
+    }
+
     override suspend fun fetch(url: String, item: CloudItem, onBytes: (Long) -> Unit): LocalMedia = withContext(Dispatchers.IO) {
-        folder.mkdirs()
+        val folder = own(item).apply { mkdirs() }
         val download = File(folder, "download")
         val scope = this
         connect(url).run {
@@ -73,7 +79,11 @@ class PhoneWorkspace(private val context: Context) : Workspace {
         }
     }
 
-    override fun clear() { folder.listFiles()?.forEach { it.delete() } }
+    private fun own(item: CloudItem) = File(folder, item.mediaKey)
+
+    override fun clear(item: CloudItem) { own(item).deleteRecursively() }
+
+    override fun clearAll() { folder.deleteRecursively() }
 
     private fun unzip(zip: File, to: File) = ZipInputStream(zip.inputStream().buffered(1 shl 16)).use { entries ->
         entries.nextEntry ?: throw UploadException("The download is empty.")
@@ -127,7 +137,8 @@ private class MarkedFile(private val file: File, private val marker: Marker, ite
     override fun open() = stream().toByteReadChannel(Dispatchers.IO)
 
     private fun stream(): InputStream = SequenceInputStream(Collections.enumeration(listOf(
-        Start(file.inputStream().buffered(1 shl 16), marker.position),
+        ByteArrayInputStream(marker.head),
+        Start(file.inputStream().apply { channel.position(marker.head.size.toLong()) }.buffered(1 shl 16), marker.position - marker.head.size),
         ByteArrayInputStream(marker.bytes),
         file.inputStream().apply { channel.position(marker.position) }.buffered(1 shl 16),
     )))

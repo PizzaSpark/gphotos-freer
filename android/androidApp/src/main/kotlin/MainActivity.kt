@@ -84,8 +84,8 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Folder backup needs to see the photos, and Android has to let it run while the app is closed. */
-    private fun chooseFolders() = asked(MediaLibrary.permissions() + notify) {
-        if (app.library.canRead()) model.chooseFolders()
+    private fun chooseFolders(once: Boolean) = asked(MediaLibrary.permissions() + notify) {
+        if (app.library.canRead()) model.chooseFolders(once)
         else startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
     }
 
@@ -136,7 +136,10 @@ class MainActivity : ComponentActivity() {
             checkFree = { model.checkFree() },
             scan = { model.scan() },
             move = { asked(notify) { inBackground(tellResult = true) { model.moveAll() } } },
-            chooseFolders = ::chooseFolders,
+            chooseFolders = { chooseFolders(once = false) },
+            pickFolders = { chooseFolders(once = true) },
+            uploadFolders = { inBackground { model.uploadFolders(it) } },
+            setOptions = { model.setOptions(it) },
             closeFolders = { model.closeFolders() },
             cover = { app.library.cover(it) },
             saveBackup = { model.saveBackup(it) },
