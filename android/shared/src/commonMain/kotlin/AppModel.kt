@@ -61,8 +61,8 @@ interface Workspace {
     fun clear()
 }
 
-/** An old copy that takes up space, and its new free copy. */
-data class Moved(val old: CloudItem, val newKey: String)
+/** An old copy that takes up space, and its new free copy. [shared]: the old one is in a shared album, which the new one won't join. */
+data class Moved(val old: CloudItem, val newKey: String, val shared: Boolean = false)
 
 /** What the screens show. */
 data class HomeState(
@@ -446,24 +446,52 @@ class AppModel(
         if (new.mediaKey == item.mediaKey) return null
         val details = web!!.details(new.mediaKey) ?: return null
         val sameDate = abs(details.takenMillis - item.takenMillis) < 120_000 // or a date fixed in Google Photos would be lost
-        if (isFree(new.mediaKey, media.size) == true && sameDate) return Moved(item, new.mediaKey)
+        if (isFree(new.mediaKey, media.size) == true && sameDate) {
+            val shared = web!!.belongings(listOf(item.mediaKey))[item.mediaKey]?.albums.orEmpty().any { it.shared }
+            return Moved(item, new.mediaKey, shared)
+        }
         if (!new.alreadyThere) web!!.trash(listOf(details.dedupKey)) // the bad copy made just now, not the original
         return null
     }
 
-    /** Moves the old copies to Trash, after checking each new copy once more. */
+    /** Puts new copies in the old ones' albums and favorites. Returns the items Google confirms this worked for. */
+    private suspend fun carryOver(items: List<Moved>): List<Moved> {
+        val old = web!!.belongings(items.map { it.old.mediaKey })
+        val readable = items.filter { it.old.mediaKey in old }
+        fun of(m: Moved) = old.getValue(m.old.mediaKey)
+        val (need, nothing) = readable.partition { of(it).ownAlbums.isNotEmpty() || of(it).favorite }
+        if (need.isEmpty()) return nothing
+        var new = web!!.belongings(need.map { it.newKey })
+        need.flatMap { m -> of(m).ownAlbums.map { it to m.newKey } }.groupBy({ it.first }, { it.second })
+            .forEach { (album, keys) -> web!!.addToAlbum(album, keys) }
+        need.filter { of(it).favorite }.mapNotNull { new[it.newKey]?.dedupKey }.takeIf { it.isNotEmpty() }?.let { web!!.favorite(it) }
+        fun done(m: Moved) = new[m.newKey].let { it != null && it.ownAlbums.containsAll(of(m).ownAlbums) && (it.favorite || !of(m).favorite) }
+        repeat(5) { // Google can take a few seconds to show it
+            new = web!!.belongings(need.map { it.newKey })
+            if (need.all(::done)) return readable
+            delay(3000)
+        }
+        return nothing + need.filter(::done)
+    }
+
+    /** Moves the old copies to Trash, after checking each new copy once more and giving it the old one's albums. */
     fun trashOld(items: List<Moved>) = work("Checking the new copies...") {
         val info = web!!.info(items.flatMap { listOf(it.old.mediaKey, it.newKey) })
         val ready = items.filter { m ->
             info[m.newKey].let { it?.takesUpSpace == false && it.original } && info[m.old.mediaKey]?.takesUpSpace == true
         }
         if (ready.isEmpty()) throw SiteException("Couldn't confirm the new copies, so nothing was trashed.")
-        doing("Moving ${count(ready.size)} to Trash...")
-        web!!.trash(ready.map { it.old.dedupKey })
-        val gone = ready.mapTo(mutableSetOf()) { it.old.mediaKey }
+        doing("Keeping albums and favorites...")
+        val safe = carryOver(ready)
+        if (safe.isEmpty()) throw SiteException("Couldn't copy the albums and favorites, so nothing was trashed. Try again.")
+        doing("Moving ${count(safe.size)} to Trash...")
+        web!!.trash(safe.map { it.old.dedupKey })
+        val gone = safe.mapTo(mutableSetOf()) { it.old.mediaKey }
         state = state.copy(moved = state.moved.filter { it.old.mediaKey !in gone }, found = state.found?.filter { it.mediaKey !in gone })
-        Status.Done("${count(ready.size)} moved to Trash. You can restore them there for 60 days.",
-            "${sizeText(ready.sumOf { it.old.spaceTaken })} freed up")
+        val stayed = ready.size - safe.size
+        Status.Done("${count(safe.size)} moved to Trash. You can restore them there for 60 days." +
+            if (stayed > 0) " ${count(stayed)} stayed, because the albums or favorites couldn't be copied. Try again later." else "",
+            "${sizeText(safe.sumOf { it.old.spaceTaken })} freed up")
     }
 
     private var lookedForUpdate: Instant? = null

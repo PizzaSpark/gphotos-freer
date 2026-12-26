@@ -45,6 +45,14 @@ data class ItemInfo(val name: String?, val size: Long, val takesUpSpace: Boolean
 
 data class Details(val dedupKey: String, val takenMillis: Long)
 
+data class Album(val key: String, val title: String, val shared: Boolean)
+
+/** The albums an item is in, and whether it's a favorite. */
+data class Belongings(val albums: List<Album>, val favorite: Boolean, val dedupKey: String) {
+    /** Without shared albums: adding a copy there would show up for the other people in it. */
+    val ownAlbums get() = albums.filter { !it.shared }.mapTo(mutableSetOf()) { it.key }
+}
+
 data class Storage(val used: Long, val total: Long, val drive: Long, val gmail: Long, val photos: Long)
 
 /** The photos.google.com website as one account. [helpers] is the PC tool's webapi.js. */
@@ -74,6 +82,27 @@ class PhotosSite(private val page: WebPage, private val account: GoogleAccount, 
             ItemInfo(it.text("name"), it.long("size"), (it["takesUpSpace"] as? JsonPrimitive)?.booleanOrNull,
                 (it["original"] as? JsonPrimitive)?.booleanOrNull == true)
         }
+    }
+
+    /** Items that couldn't be read are left out. */
+    suspend fun belongings(mediaKeys: List<String>): Map<String, Belongings> = lock.withLock {
+        val answer = call("gpf.belongings(${JsonArray(mediaKeys.map(::JsonPrimitive))})") as? JsonObject ?: throw changed()
+        answer.mapValues { (_, it) ->
+            it as JsonObject
+            Belongings((it["albums"] as? JsonArray ?: throw changed()).map { a ->
+                a as JsonObject
+                Album(a.text("key") ?: throw changed(), a.text("title").orEmpty(), (a["shared"] as? JsonPrimitive)?.booleanOrNull != false)
+            }, (it["favorite"] as? JsonPrimitive)?.booleanOrNull == true, it.text("dedupKey") ?: throw changed())
+        }
+    }
+
+    /** Items that are already in the album stay in it once. */
+    suspend fun addToAlbum(album: String, mediaKeys: List<String>): Unit = lock.withLock {
+        call("gpf.addToAlbum(${JsonPrimitive(album)}, ${JsonArray(mediaKeys.map(::JsonPrimitive))})")
+    }
+
+    suspend fun favorite(dedupKeys: List<String>): Unit = lock.withLock {
+        call("gpf.favorite(${JsonArray(dedupKeys.map(::JsonPrimitive))})")
     }
 
     /** Moves items to Trash, where they can be restored for 60 days. */

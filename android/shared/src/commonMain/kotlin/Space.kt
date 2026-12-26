@@ -79,7 +79,7 @@ internal fun SpaceScreen(state: HomeState, actions: Actions, onScreen: (Screen) 
                 done = found != null && left == 0 && moved.isNotEmpty(), now = found != null && moved.isEmpty())
             StepRow(3, "Review", "Look at the free copies, then move the old ones to Trash. You can restore them for 60 days.", done = false, now = moved.isNotEmpty())
         }
-        if (!nothing) Text("The free copies keep their date and quality, but not their albums, favorites or edits.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        if (!nothing) Text("The free copies keep their date, quality, albums and favorites, but not edits or shared albums.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     }
     BottomBar {
         when {
@@ -135,6 +135,9 @@ internal fun ReviewScreen(state: HomeState, actions: Actions, onScreen: (Screen)
         }
     }
     BottomBar {
+        val shared = moved.count { it.shared }
+        if (shared > 0) Text("$shared of these ${if (shared == 1) "is in a shared album. The new copy won't be added there" else "are in shared albums. The new copies won't be added there"}, because other people would see it.",
+            style = MaterialTheme.typography.bodyMedium)
         Text("Frees up ${sizeText(moved.sumOf { it.old.spaceTaken })}. You can restore the old copies from Trash for 60 days.", style = MaterialTheme.typography.bodyMedium)
         BigButton("Move ${if (moved.size == 1) "1 old copy" else "${moved.size} old copies"} to Trash", moved.isNotEmpty() && !state.busy) { onScreen(Screen.Space); actions.trash(moved) }
     }

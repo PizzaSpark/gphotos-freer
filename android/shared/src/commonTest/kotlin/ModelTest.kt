@@ -16,7 +16,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Google Photos with canned answers. */
-private class FakePage(val answers: Map<String, String>) : WebPage {
+private class FakePage(val answers: Map<String, String>, val answer: (String) -> String? = { null }) : WebPage {
     val asked = mutableListOf<String>()
     private var result = "null"
     override suspend fun open(url: String) {}
@@ -26,7 +26,7 @@ private class FakePage(val answers: Map<String, String>) : WebPage {
         if ("WIZ_global_data" in js) return "\"a@gmail.com\""
         if ("Promise.resolve" in js) {
             asked += js
-            result = answers.entries.firstOrNull { it.key in js }?.value ?: "null"
+            result = answer(js) ?: answers.entries.firstOrNull { it.key in js }?.value ?: "null"
         }
         return when {
             "!== undefined" in js || js.startsWith("typeof gpf") -> "true"
@@ -81,7 +81,7 @@ class ModelTest {
             info("old3", "true"),                                 // the new copy is missing
             info("old4", "true"), info("new4", "false", false),   // the new copy lost quality
             info("old5", "true"), info("new5", "null"),           // Google hasn't decided
-        ).joinToString() + "}"))
+        ).joinToString() + "}", "belongings" to """{"old1":{"albums":[],"favorite":false,"dedupKey":"dedup1"}}"""))
         val model = model(page)
         model.trashOld((1..5).map { Moved(old(it), "new$it") })
         advanceUntilIdle()
@@ -96,6 +96,52 @@ class ModelTest {
         model.trashOld(listOf(Moved(old(1), "new1")))
         advanceUntilIdle()
         assertTrue(page.asked.none { "gpf.trash" in it })
+        assertIs<Status.Problem>(model.state.status)
+    }
+
+    /** Google with albums: old1 is a favorite in Trip and a shared album, old2 is in Best, old3 can't be read, old4 is in none. */
+    private fun albumPage(broken: String? = null): FakePage {
+        val albums = mutableMapOf("old1" to mutableSetOf("Trip", "Shared"), "old2" to mutableSetOf("Best"), "old4" to mutableSetOf())
+        val favorites = mutableSetOf("old1")
+        for (n in 1..4) albums["new$n"] = mutableSetOf()
+        fun keys(js: String, call: String) = Regex("\"([^\"]+)\"").findAll(js.substringAfter("$call(").substringBefore(")")).map { it.groupValues[1] }.toList()
+        return FakePage(mapOf("spaceInfo" to "{" + (1..4).joinToString { info("old$it", "true") + "," + info("new$it", "false") } + "}")) { js ->
+            when {
+                "gpf.belongings" in js -> keys(js, "gpf.belongings").filter { it in albums }.joinToString(",", "{", "}") { k ->
+                    val list = albums.getValue(k).joinToString { """{"key":"$it","title":"$it","shared":${it == "Shared"}}""" }
+                    """"$k":{"albums":[$list],"favorite":${k in favorites},"dedupKey":"d-$k"}"""
+                }
+                "gpf.addToAlbum" in js -> keys(js, "gpf.addToAlbum").let { if (it[0] != broken) it.drop(1).forEach { k -> albums.getValue(k) += it[0] }; "null" }
+                "gpf.favorite" in js -> { favorites += keys(js, "gpf.favorite").map { it.removePrefix("d-") }; "null" }
+                else -> null
+            }
+        }
+    }
+
+    private fun FakePage.calls(name: String) = asked.filter { "gpf.$name(" in it }.map { it.substringAfter("gpf.$name(").substringBefore(")") }
+
+    @Test
+    fun newCopiesJoinTheAlbumsBeforeTheOldOnesGo() = runTest {
+        val page = albumPage()
+        val model = model(page)
+        model.trashOld((1..4).map { Moved(old(it), "new$it") })
+        advanceUntilIdle()
+        assertEquals(listOf(""""Trip", ["new1"]""", """"Best", ["new2"]"""), page.calls("addToAlbum")) // never the shared one
+        assertEquals(listOf("""["d-new1"]"""), page.calls("favorite"))
+        assertEquals(listOf("""["dedup1","dedup2","dedup4"]"""), page.calls("trash"))
+        assertTrue("1 item stayed" in assertIs<Status.Done>(model.state.status).text)
+    }
+
+    @Test
+    fun oldCopyStaysWhenItsAlbumCannotBeCopied() = runTest {
+        val page = albumPage(broken = "Best")
+        val model = model(page)
+        model.trashOld((1..2).map { Moved(old(it), "new$it") })
+        advanceUntilIdle()
+        assertEquals(listOf("""["dedup1"]"""), page.calls("trash"))
+        model.trashOld(listOf(Moved(old(2), "new2")))
+        advanceUntilIdle()
+        assertEquals(1, page.calls("trash").size)
         assertIs<Status.Problem>(model.state.status)
     }
 

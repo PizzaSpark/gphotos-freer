@@ -26,7 +26,7 @@ class ScreensTest {
         }
         val on = home.copy(backups = listOf(BackupSettings("someone@gmail.com", mapOf("1" to "Camera", "2" to "Facebook (DCIM)", "3" to "Instagram"), "Dec 25, 9:48 PM")))
         val found = home.copy(found = List(40) { item.copy(mediaKey = "$it", name = "IMG_${1200 + it}.jpg") })
-        val copied = found.copy(moved = List(12) { Moved(found.found!![it], "n$it") })
+        val copied = found.copy(moved = List(12) { Moved(found.found!![it], "n$it", shared = it < 2) })
         val folders = listOf(BackupFolder("1", "Camera", 481, bytes = 9 * gb), BackupFolder("4", "Screenshots", 338, bytes = gb / 2), BackupFolder("2", "Facebook", 20, "DCIM", gb / 50),
             BackupFolder("3", "Facebook", 7, "Pictures", gb / 90), BackupFolder("5", "Instagram", 75, bytes = gb / 4), BackupFolder("6", "Download", 38, bytes = gb / 9))
         val states = mapOf(

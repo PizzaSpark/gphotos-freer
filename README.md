@@ -25,7 +25,7 @@ picture and asks Google whether it takes up space.
 >   changes them, the tool breaks until it's updated.
 > - The PC tool keeps dates, quality, **your albums and favourites**. Re-uploaded items still **lose comments and their
 >   place in shared albums**: the tool doesn't add to those, because the other people would see it.
->   (The Android app doesn't keep albums or favourites yet.) If an album has its own order or cover photo, check it afterwards.
+>   If an album has its own order or cover photo, check it afterwards.
 >   Face groups are recalculated by Google. Edits, captions and places you added in Google Photos can be lost too,
 >   because the original file is what gets copied. Live Photos are left as they are.
 > - Old copies are only ever moved to **Trash** (restorable for 60 days). The tool never empties

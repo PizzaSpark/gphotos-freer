@@ -22,8 +22,8 @@ nobody has written down a newer test. The app checks by itself before it uploads
 It needs access to all your photos: without it, Android removes the place, date and name from what's uploaded.
 If the phone shows battery options, pick **No restrictions**, or automatic backup may stop.
 
-Items moved this way leave their albums and favorites. Edits, captions and
-places added in Google Photos can be lost too. Live Photos, HEIC motion photos, unusual file types, and items
+Items moved this way keep their albums and favorites, but not their place in shared albums: the app doesn't add to
+those, because the other people would see it. Edits, comments, captions and places added in Google Photos can be lost too. Live Photos, HEIC motion photos, unusual file types, and items
 whose date was changed are left as they are.
 
 ## Install
