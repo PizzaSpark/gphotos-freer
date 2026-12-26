@@ -15,8 +15,8 @@ nobody has written down a newer test. The app checks by itself before it uploads
 - Backs up the folders you choose by itself, every few hours on Wi-Fi. Each Google account has its own folders. Turn off backup in Google Photos first.
 - Uploads photos and videos you pick, also while the app is closed.
 - Checks that uploads are still free before it uploads, and shows how full your storage is.
-- Swaps old items that use storage for free copies, about 500 MB at a time. You review them before anything
-  goes to Trash. This works in a small test but hasn't been tried on a big library yet.
+- Swaps old items that use storage for free copies, all in one go. If Wi-Fi drops, it waits for it. You review the copies
+  before anything goes to Trash. Tested with 300 pictures and with a 2.2 GB video, but not with thousands of items.
 - Switches between Google accounts.
 
 It needs access to all your photos: without it, Android removes the place, date and name from what's uploaded.

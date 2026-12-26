@@ -31,6 +31,7 @@ class SavedAccounts(private val context: Context) : AccountStore {
     override fun remove(email: String) {
         prefs.edit().remove(PREFIX + email).remove("storage:$email").apply()
         pictureFile(email).delete()
+        copiesFile(email).delete()
     }
     override fun storage(email: String): Storage? = prefs.getString("storage:$email", null)?.split(",")?.map { it.toLong() }
         ?.let { (used, total, drive, gmail, photos) -> Storage(used, total, drive, gmail, photos) }
@@ -39,6 +40,13 @@ class SavedAccounts(private val context: Context) : AccountStore {
     override fun picture(email: String) = BitmapFactory.decodeFile(pictureFile(email).path)?.asImageBitmap()
     override fun savePicture(email: String, image: ByteArray) = pictureFile(email).writeBytes(image)
     private fun pictureFile(email: String) = File(context.filesDir, "picture-" + Uri.encode(email))
+    override fun copies(email: String) = copiesFile(email).takeIf { it.exists() }?.readLines().orEmpty().mapNotNull { line ->
+        line.split(" ").takeIf { it.size == 3 }?.let { (old, new, shared) -> Copied(old, new, shared == "true") }
+    }
+    override fun addCopy(email: String, copy: Copied) = copiesFile(email).appendText(line(copy))
+    override fun saveCopies(email: String, copies: List<Copied>) = copiesFile(email).writeText(copies.joinToString("", transform = ::line))
+    private fun line(copy: Copied) = "${copy.oldKey} ${copy.newKey} ${copy.shared}\n"
+    private fun copiesFile(email: String) = File(context.filesDir, "copies-" + Uri.encode(email))
     override var last: String?
         get() = prefs.getString("last", null)
         set(value) = prefs.edit().putString("last", value).apply()

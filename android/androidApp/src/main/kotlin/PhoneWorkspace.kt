@@ -2,6 +2,8 @@ package com.seanti.gphotosfreer
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.webkit.CookieManager
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -21,10 +23,13 @@ import java.util.Collections
 import java.util.zip.ZipInputStream
 
 /** Keeps one original at a time in the app's own temporary folder. */
-class PhoneWorkspace(context: Context) : Workspace {
+class PhoneWorkspace(private val context: Context) : Workspace {
     private val folder = File(context.cacheDir, "move")
 
     override fun freeBytes() = folder.apply { mkdirs() }.usableSpace
+
+    override fun onWifi() = context.getSystemService(ConnectivityManager::class.java)
+        .run { getNetworkCapabilities(activeNetwork) }?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
 
     override suspend fun fetch(url: String, item: CloudItem, onBytes: (Long) -> Unit): LocalMedia = withContext(Dispatchers.IO) {
         folder.mkdirs()

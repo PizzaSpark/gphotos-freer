@@ -9,6 +9,7 @@ import java.security.MessageDigest
 
 /** Holds the work, so it goes on when the screen is closed. */
 class PhotosApp : Application() {
+    var open = false // the app is on screen
     val library by lazy { MediaLibrary(this) }
     val model by lazy {
         val http = HttpClient(OkHttp) {

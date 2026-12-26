@@ -4,8 +4,13 @@ import androidx.compose.ui.graphics.ImageBitmap
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -37,6 +42,10 @@ private class FakePage(val answers: Map<String, String>, val answer: (String) ->
 }
 
 private class FakeStore(override var last: String?) : AccountStore {
+    var copies = emptyList<Copied>()
+    override fun copies(email: String) = copies
+    override fun addCopy(email: String, copy: Copied) { copies = copies + copy }
+    override fun saveCopies(email: String, copies: List<Copied>) { this.copies = copies }
     override fun emails() = listOf("a@gmail.com", "b@gmail.com")
     override fun load(email: String) = if (email !in emails()) null else "Email=$email&androidId=1&Token=t"
     override fun save(email: String, signIn: String) {}
@@ -47,9 +56,10 @@ private class FakeStore(override var last: String?) : AccountStore {
     override fun saveStorage(email: String, storage: Storage) {}
 }
 
-private class NoWorkspace : Workspace {
+private open class NoWorkspace : Workspace {
     override suspend fun picture(url: String) = null
     override fun freeBytes() = 5_000_000_000
+    override fun onWifi() = true
     override suspend fun fetch(url: String, item: CloudItem, onBytes: (Long) -> Unit): LocalMedia = error("not used")
     override fun clear() {}
 }
@@ -65,8 +75,9 @@ private class FakeLibrary(override var backups: List<BackupSettings> = emptyList
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ModelTest {
-    private fun TestScope.model(page: WebPage, library: PhoneLibrary = FakeLibrary()) = AppModel(
-        this, HttpClient(MockEngine { respond("", HttpStatusCode.NotFound) }), FakeStore("a@gmail.com"), NoWorkspace(), library,
+    private fun TestScope.model(page: WebPage, library: PhoneLibrary = FakeLibrary(), store: AccountStore = FakeStore("a@gmail.com"), workspace: Workspace = NoWorkspace(),
+        http: HttpClient = HttpClient(MockEngine { respond("", HttpStatusCode.NotFound) })) = AppModel(
+        this, http, store, workspace, library,
         site = { PhotosSite(page, it, "") }, sha1 = { ByteArray(20) }, version = "1.1.0",
     )
     private fun old(n: Int) = CloudItem("old$n", "dedup$n", "IMG_$n.jpg", 10, 10, 0, true)
@@ -143,6 +154,141 @@ class ModelTest {
         advanceUntilIdle()
         assertEquals(1, page.calls("trash").size)
         assertIs<Status.Problem>(model.state.status)
+    }
+
+    /** Google with [count] old items. [charged]: copies of these turn out to take up space. */
+    private class Move(count: Int, private val charged: Set<String> = emptySet()) : NoWorkspace() {
+        var online = true
+        var wifi = true
+        var free = 5_000_000_000
+        var uploadsFree = true
+        var beforeFetch: (Int) -> Unit = {}
+        val fetched = mutableListOf<Int>()
+        val store = FakeStore("a@gmail.com")
+        val page = FakePage(emptyMap()) { js ->
+            fun keys(call: String) = Regex("\"([^\"]+)\"").findAll(js.substringAfter("$call(").substringBefore(")")).map { it.groupValues[1] }.toList()
+            when {
+                "gpf.scan()" in js -> """{"found":[${(1..count).joinToString { """{"mediaKey":"old$it","dedupKey":"dedup$it","name":"IMG_$it.jpg","size":10,"spaceTaken":10,"taken":0,"owned":true}""" }}]}"""
+                "gpf.spaceInfo" in js -> {
+                    check(online) { "offline" }
+                    keys("gpf.spaceInfo").joinToString(",", "{", "}") { """"$it":{"name":"x","size":${if (it == "check") testImage().size else 10},"takesUpSpace":${it.startsWith("old") || it in charged || (it == "check" && !uploadsFree)},"original":true}""" }
+                }
+                "gpf.originalUrl" in js -> "\"https://photos.google.com/file\""
+                "'VrseUb'" in js -> """{"key":"d","taken":0}"""
+                "gpf.belongings" in js -> keys("gpf.belongings").joinToString(",", "{", "}") { """"$it":{"albums":[],"favorite":false,"dedupKey":"d-$it"}""" }
+                else -> null
+            }
+        }
+        val http = HttpClient(MockEngine { request ->
+            val body = request.body.toByteArray().decodeToString()
+            when {
+                "auth" in request.url.encodedPath -> respond("Auth=x\nExpiry=99999999999")
+                "upload_id" in request.url.parameters.names() -> respond("receipt")
+                "uploadmedia" in request.url.encodedPath -> respond("", headers = headersOf("X-GUploader-UploadID", "1"))
+                "16538846908252377752" in request.url.encodedPath -> {
+                    val key = Regex("IMG_(\\d+)").find(body)?.let { "new" + it.groupValues[1] } ?: "check"
+                    respond(ProtoWriter().apply { message(1) { message(3) { string(1, key) } } }.toByteArray())
+                }
+                else -> respond("")
+            }
+        })
+        override fun freeBytes() = free
+        override fun onWifi() = wifi
+        override suspend fun fetch(url: String, item: CloudItem, onBytes: (Long) -> Unit): LocalMedia {
+            val n = item.name.filter { it.isDigit() }.toInt()
+            beforeFetch(n)
+            if (!online) error("connection lost")
+            fetched += n
+            return object : LocalMedia {
+                override val name = item.name
+                override val size = 10L
+                override val modifiedSeconds = 0L
+                override suspend fun sha1() = ByteArray(20)
+                override fun open() = ByteReadChannel(ByteArray(10))
+            }
+        }
+    }
+
+    private fun TestScope.model(move: Move) = model(move.page, store = move.store, workspace = move, http = move.http)
+    private val AppModel.copied get() = state.moved.map { it.newKey }
+
+    @Test
+    fun copiesEverythingInOneGoAndRemembersIt() = runTest {
+        val move = Move(250)
+        val model = model(move)
+        model.scan()!!.join()
+        model.moveAll()!!.join()
+        assertEquals((1..250).map { "new$it" }, model.copied)
+        assertEquals("250 items copied for free. Next, review them.", assertIs<Status.Done>(model.state.status).text)
+        assertTrue(move.page.calls("trash").all { it == """["d"]""" }) // only the test picture
+
+        val restarted = model(move)
+        restarted.scan()!!.join()
+        assertEquals(250 to 0, restarted.state.moved.size to restarted.state.left.size)
+        restarted.trashOld(restarted.state.moved)!!.join()
+        assertEquals(3, move.page.calls("trash").count { "dedup" in it }) // 100, 100, 50
+        assertEquals(0 to 0, restarted.state.moved.size to move.store.copies.size)
+    }
+
+    @Test
+    fun waitsForTheInternetAndGoesOn() = runTest {
+        val move = Move(4)
+        val model = model(move)
+        model.scan()!!.join()
+        var dropped = false
+        var shown = ""
+        move.beforeFetch = { if (it == 2 && !dropped) { dropped = true; move.online = false; launch { delay(300_000); shown = (model.state.status as Status.Working).text; move.online = true } } }
+        model.moveAll()!!.join()
+        assertEquals("Waiting for the internet...", shown)
+        assertEquals(listOf("new1", "new2", "new3", "new4"), model.copied)
+        assertEquals(emptySet(), model.state.skipped)
+    }
+
+    @Test
+    fun neverGoesOnWithMobileData() = runTest {
+        val move = Move(3)
+        val model = model(move)
+        model.scan()!!.join()
+        move.beforeFetch = { if (it == 1) move.wifi = false }
+        model.moveAll()!!.join()
+        assertEquals(listOf(1), move.fetched)
+        assertEquals(listOf("new1"), model.copied)
+        assertTrue("no Wi-Fi" in assertIs<Status.Problem>(model.state.status).text)
+        assertEquals(2, model.state.left.size) // still there to copy later
+        move.beforeFetch = {}
+        model.moveAll()!!.join() // started on mobile data on purpose
+        assertEquals(3, model.copied.size)
+    }
+
+    @Test
+    fun stopsWhenUploadsStopBeingFree() = runTest {
+        val move = Move(5, charged = setOf("new2"))
+        val model = model(move)
+        model.scan()!!.join()
+        move.beforeFetch = { if (it == 2) move.uploadsFree = false }
+        model.moveAll()!!.join()
+        assertEquals(listOf(1, 2), move.fetched)
+        assertEquals(listOf("new1"), model.copied)
+        assertTrue("aren't free" in assertIs<Status.Problem>(model.state.status).text)
+    }
+
+    @Test
+    fun skipsWhatDoesNotFitOrCannotBeCopied() = runTest {
+        val move = Move(3)
+        val model = model(move)
+        model.scan()!!.join()
+        move.beforeFetch = { if (it == 2) throw UploadException("This kind of file can't be moved yet.") }
+        model.moveAll()!!.join()
+        assertEquals(listOf("new1", "new3"), model.copied)
+        assertEquals(setOf("old2") to 0, model.state.skipped to model.state.left.size)
+        assertTrue("1 item couldn't be copied" in assertIs<Status.Done>(model.state.status).text)
+
+        val full = Move(2).apply { free = 1_000_000_010 }
+        val other = model(full)
+        other.scan()!!.join()
+        other.moveAll()!!.join()
+        assertEquals("Nothing copied", assertIs<Status.Done>(other.state.status).title)
+        assertEquals(2, other.state.left.size)
     }
 
     private fun backup(email: String, vararg folders: String) = BackupSettings(email, folders.associateWith { it })

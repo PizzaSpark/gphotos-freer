@@ -78,9 +78,9 @@ class MainActivity : ComponentActivity() {
     private val notify = listOfNotNull(Manifest.permission.POST_NOTIFICATIONS.takeIf { Build.VERSION.SDK_INT >= 33 })
 
     /** Starts long work that goes on when the app is closed. */
-    private fun inBackground(work: () -> Unit) {
+    private fun inBackground(tellResult: Boolean = false, work: () -> Unit) {
         work()
-        WorkService.start(this)
+        WorkService.start(this, tellResult)
     }
 
     /** Folder backup needs to see the photos, and Android has to let it run while the app is closed. */
@@ -90,6 +90,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun batteryLimited() = !getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+
+    override fun onStart() { super.onStart(); app.open = true; WorkService.clearResult(this) }
+    override fun onStop() { app.open = false; super.onStop() }
 
     override fun onResume() {
         super.onResume()
@@ -132,14 +135,14 @@ class MainActivity : ComponentActivity() {
             refresh = { model.refresh() },
             checkFree = { model.checkFree() },
             scan = { model.scan() },
-            move = { asked(notify) { inBackground { model.moveRound() } } },
+            move = { asked(notify) { inBackground(tellResult = true) { model.moveAll() } } },
             chooseFolders = ::chooseFolders,
             closeFolders = { model.closeFolders() },
             cover = { app.library.cover(it) },
             saveBackup = { model.saveBackup(it) },
             openBattery = ::openBattery,
             backUp = { inBackground { model.backUp() } },
-            trash = { model.trashOld(it) },
+            trash = { inBackground { model.trashOld(it) } },
             stop = { model.stop() },
             dismiss = { model.dismiss() },
             preview = { key, large -> model.preview(key, large) },

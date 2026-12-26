@@ -21,6 +21,7 @@ class WorkService : Service() {
     private val scope = MainScope()
     private var locks: List<() -> Unit> = emptyList()
     private val model get() = (application as PhotosApp).model
+    private var tellResult = false
 
     override fun onBind(intent: Intent?) = null
 
@@ -29,12 +30,15 @@ class WorkService : Service() {
         val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
         if (Build.VERSION.SDK_INT >= 29) startForeground(ID, notification(), type) else startForeground(ID, notification())
         if (locks.isEmpty()) {
+            clearResult(this)
+            tellResult = intent?.getBooleanExtra(TELL, false) == true
             holdLocks()
             scope.launch {
                 while (model.state.busy) {
                     getSystemService(NotificationManager::class.java).notify(ID, notification())
                     delay(1000)
                 }
+                if (tellResult && !(application as PhotosApp).open) tellCopied()
                 stopSelf()
             }
         }
@@ -46,13 +50,26 @@ class WorkService : Service() {
         val cpu = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "photosfreer:upload")
         val wifi = applicationContext.getSystemService(WifiManager::class.java)
             .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "photosfreer:upload")
-        cpu.acquire(6 * 3_600_000L)
+        cpu.acquire(24 * 3_600_000L)
         wifi.acquire()
         locks = listOf({ if (cpu.isHeld) cpu.release() }, { if (wifi.isHeld) wifi.release() })
     }
 
-    /** Android allows about 6 hours a day of this. */
-    override fun onTimeout(startId: Int, fgsType: Int) { model.stop(); stopSelf() }
+    private fun tellCopied() = when (val end = model.state.status) {
+        is Status.Done -> if (end.title != "Stopped") tellCopied(end.title, end.text) else {}
+        is Status.Problem -> tellCopied("Copying stopped", end.text)
+        else -> {}
+    }
+
+    private fun tellCopied(title: String, text: String) =
+        tell(this, 4, channel(this, "copies", "Free up space", NotificationManager.IMPORTANCE_DEFAULT), title, text)
+
+    /** Android allows about 6 hours of this until the user opens the app again. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        model.stop()
+        if (tellResult) tellCopied("Copying paused", "Android stops long work after about 6 hours. Open the app and tap Copy the rest to go on.")
+        stopSelf()
+    }
 
     override fun onDestroy() {
         scope.cancel()
@@ -76,11 +93,12 @@ class WorkService : Service() {
     companion object {
         private const val ID = 1
         private const val STOP = "stop"
+        private const val TELL = "tell"
 
         /** Without this the work still runs, but Android may end it once the app is closed. */
-        fun start(context: Context) {
+        fun start(context: Context, tellResult: Boolean = false) {
             try {
-                context.startForegroundService(Intent(context, WorkService::class.java))
+                context.startForegroundService(Intent(context, WorkService::class.java).putExtra(TELL, tellResult))
             } catch (_: IllegalStateException) { // not allowed from the background right now
             }
         }
@@ -89,6 +107,9 @@ class WorkService : Service() {
             context.getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(id, name, importance))
             return id
         }
+
+        /** The user has seen how the last copy ended, or a new one started. */
+        fun clearResult(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(4)
 
         /** Automatic backup needs the user. */
         fun warn(context: Context, text: String) =

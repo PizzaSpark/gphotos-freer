@@ -52,7 +52,8 @@ import androidx.compose.ui.window.DialogProperties
 internal fun SpaceScreen(state: HomeState, actions: Actions, onScreen: (Screen) -> Unit) = Column(Modifier.widthIn(max = 560.dp).fillMaxSize()) {
     val found = state.found
     val moved = state.moved
-    val left = found.orEmpty().size - moved.size
+    val left = state.left
+    val rest = sizeText(left.sumOf { it.size })
     val nothing = if (found != null) found.isEmpty() else state.storage?.photos == 0L
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 20.dp), Arrangement.spacedBy(20.dp)) {
         Box(Modifier.padding(top = 8.dp)) { BackButton { onScreen(Screen.Home) } }
@@ -75,8 +76,8 @@ internal fun SpaceScreen(state: HomeState, actions: Actions, onScreen: (Screen) 
         }
         if (!nothing) Panel {
             StepRow(1, "Find", if (found == null) "See what uses your storage." else "Found ${itemCount(found.size)}.", done = found != null, now = found == null)
-            StepRow(2, "Copy", if (moved.isEmpty()) "The app downloads each one and uploads it again for free, about 500 MB at a time. Use Wi-Fi." else "${itemCount(moved.size)} copied for free." + if (left > 0) " $left to go." else "",
-                done = found != null && left == 0 && moved.isNotEmpty(), now = found != null && moved.isEmpty())
+            StepRow(2, "Copy", if (moved.isEmpty()) "The app downloads $rest and uploads it again for free. Use Wi-Fi, and charge the phone if it's a lot." else listOfNotNull("${itemCount(moved.size)} copied for free.", "${left.size} to go.".takeIf { left.isNotEmpty() }, "${state.skipped.size} couldn't be copied.".takeIf { state.skipped.isNotEmpty() }).joinToString(" "),
+                done = found != null && left.isEmpty() && moved.isNotEmpty(), now = found != null && moved.isEmpty())
             StepRow(3, "Review", "Look at the free copies, then move the old ones to Trash. You can restore them for 60 days.", done = false, now = moved.isNotEmpty())
         }
         if (!nothing) Text("The free copies keep their date, quality, albums and favorites, but not edits or shared albums.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
@@ -86,10 +87,11 @@ internal fun SpaceScreen(state: HomeState, actions: Actions, onScreen: (Screen) 
             nothing || found == null -> BigButton(if (nothing) "Look anyway" else "Find what uses storage", !state.busy, actions.scan)
             moved.isNotEmpty() -> {
                 BigButton("Review ${itemCount(moved.size)}", !state.busy) { onScreen(Screen.Review) }
-                if (left > 0) TextButton(actions.move, ButtonDefaults.shapes(), Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Copy more first") }
+                if (left.isNotEmpty()) TextButton(actions.move, ButtonDefaults.shapes(), Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Copy the rest first ($rest)") }
+                else if (state.skipped.isNotEmpty()) TextButton(actions.scan, ButtonDefaults.shapes(), Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Look again") }
             }
             else -> {
-                BigButton(if (found.sumOf { it.size } > 500_000_000) "Copy the first 500 MB" else "Copy for free", !state.busy, actions.move)
+                BigButton("Copy $rest for free", !state.busy && left.isNotEmpty(), actions.move)
                 TextButton(actions.scan, ButtonDefaults.shapes(), Modifier.fillMaxWidth(), enabled = !state.busy) { Text("Look again") }
             }
         }
